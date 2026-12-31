@@ -1600,7 +1600,8 @@ class Clients(dict):
         """
         storage = self.console.storage
         pattern = '%' + self.escape_like(name) + '%'
-        query = "SELECT * FROM clients WHERE name LIKE %s ESCAPE '" + self.LIKE_ESCAPE + "' ORDER BY time_edit DESC LIMIT 5"
+        # LOWER: LIKE is case-sensitive on PostgreSQL only
+        query = "SELECT * FROM clients WHERE LOWER(name) LIKE LOWER(%s) ESCAPE '" + self.LIKE_ESCAPE + "' ORDER BY time_edit DESC LIMIT 5"
         clients = []
         cursor = storage.query(query, (pattern,))
         try:
@@ -1750,8 +1751,8 @@ class Clients(dict):
         """
         Synchronize the clients list.
         """
-        mlist = self.console.sync()
         before = dict(self.items())
+        mlist = self.console.sync()
         if mlist is None or not mlist and not hasattr(self.console, '_queryPlayerList'):
             # the server could not be queried: keep the current list rather than dropping every connected client.
             # Most parsers give an empty list when the server did not answer (i.e. while it changes map); only those

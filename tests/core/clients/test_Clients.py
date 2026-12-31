@@ -178,6 +178,13 @@ class TestClients_lookupByName(B3TestCase):
                                   'plain']):
             Client(console=self.console, guid='guid%s' % i, name=name).save()
 
+    def test_case_insensitive_on_every_storage(self):
+        # LIKE is case-sensitive on PostgreSQL: both sides must be lowered in the query itself
+        with patch.object(self.console.storage, 'query', wraps=self.console.storage.query) as query:
+            found = self.clients.lookupByName('PLAIN')
+        self.assertEqual(['plain'], [c.name for c in found])
+        self.assertIn('LOWER(name) LIKE LOWER(%s)', query.call_args[0][0])
+
     def names(self, needle):
         return sorted(c.name for c in self.clients.lookupByName(needle))
 
