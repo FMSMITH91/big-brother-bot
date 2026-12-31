@@ -400,6 +400,43 @@ class Test_alias_purge(unittest.TestCase):
         self.assertFalse(parser.storage.purgeAliases.called)
 
 
+class Test_shutdown(unittest.TestCase):
+
+    def setUp(self):
+        from b3.events import eventManager
+        self.parser = DummyParser()
+        self.parser.exiting = threading.Lock()
+        self.parser.Events = eventManager
+        self.parser.queue = queue.Queue(10)
+        self.parser._handlers = {}
+        self.parser._eventsStats = Mock()
+        self.parser._plugins = {}
+        self.parser._cron = Mock()
+        self.parser.storage = Mock()
+
+    def test_a_failing_plugin_does_not_prevent_the_rest(self):
+        bad, good = Mock(), Mock()
+        bad.parseEvent.side_effect = OSError('cannot write')
+        self.parser._plugins = {'bad': bad, 'good': good}
+        self.parser._cron.stop.side_effect = RuntimeError('x')
+        self.parser.shutdown()
+        self.assertTrue(good.parseEvent.called)
+        self.parser._cron.stop.assert_called_once_with()
+        self.parser.storage.shutdown.assert_called_once_with()
+
+    def test_from_a_thread_which_is_not_the_event_handler(self):
+        # the event thread waited forever for an event, and the main thread for the event thread
+        handler = threading.Thread(target=self.parser.handleEvents, daemon=True)
+        handler.start()
+        finished = []
+        self.parser.storage.shutdown.side_effect = lambda: (time.sleep(2), finished.append(True))
+        threading.Thread(target=self.parser.shutdown, daemon=True).start()
+        handler.join(8)
+        self.assertFalse(handler.is_alive())
+        self.assertEqual([True], finished)  # the main thread must not exit before the shutdown is complete
+        self.assertTrue(self.parser.exiting.acquire(timeout=1))
+
+
 class Test_loadPlugins_requirements(unittest.TestCase):
 
     def load(self, **plugins):

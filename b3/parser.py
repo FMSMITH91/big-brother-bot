@@ -31,6 +31,7 @@ import sys
 import re
 import time
 import _thread
+import threading
 import datetime
 import dateutil.tz
 import queue
@@ -186,9 +187,20 @@ class Parser(object):
     #   finishes so the main thread can still continue.
     #
     #   Exits occurring in the main thread do not need to be synchronised.
+    #
+    #   shutdown() may also be called by another thread (SIGTERM, critical() in a crontab or a timer): the handler
+    #   thread then waits for it to finish before releasing the lock.
+    #
+    #   SIGTERM: the signal handler only calls requestStop(). The b3-stop thread runs shutdown(), so the main thread is
+    #   free to release whatever lock it held when the signal came, and ends the process itself if the main thread is
+    #   still there after _stopTimeout seconds.
 
     exiting = _thread.allocate_lock()
     exitcode = None
+    stopRequested = False  # set by requestStop(): B3 stops with exit status 0
+    _stopEvent = None  # wakes up the b3-stop thread
+    _stopTimeout = 20  # seconds; containers are killed 30 seconds after SIGTERM
+    _shuttingDown = False  # True while shutdown() is running
 
     def __new__(cls, *args, **kwargs):
         cls.__read = cls.__read_input
@@ -486,19 +498,20 @@ class Parser(object):
         """
         Stop B3 with the die exit status (222)
         """
+        # before shutdown(): it lets the main thread exit with this status when called outside the handler thread
+        self.exitcode = 222
         self.shutdown()
         self.finalize()
         time.sleep(5)
-        self.exitcode = 222
 
     def restart(self):
         """
         Stop B3 with the restart exit status (221)
         """
+        self.exitcode = 221
         self.shutdown()
         time.sleep(5)
         self.bot('Restarting...')
-        self.exitcode = 221
 
     def upTime(self):
         """
@@ -896,26 +909,13 @@ class Parser(object):
         # construct a list of all the plugins which needs to be loaded
         # here below we will discard all the plugin which have unmet dependency
         for plugin_name, plugin_data in list(plugins.items()):
+            already_required = list(plugin_required)
             try:
                 plugin_list += _get_plugin_data(plugin_data)
             except MissingRequirement as err:
-                self.error('Could not load plugin %s' % plugin_name, exc_info=err)
-
-        plugin_dict = {x.name: x for x in plugin_list}      # dict(str, PluginData)
-        plugin_data = plugin_dict.pop('admin')              # remove admin plugin from dict
-        plugin_list.remove(plugin_data)                     # remove admin plugin from unsorted list
-        sorted_plugin_list.append(plugin_data)              # put admin plugin as first and discard from the sorting
-
-        # sort remaining plugins according to their inclusion requirements: since the admin plugin is always loaded
-        # first it is removed from the dependency sets (a plugin requiring 'admin' is otherwise reported as having a
-        # missing dependency, the admin plugin not being part of the sorting)
-            already_required = list(plugin_required)
-        self.bot('Sorting plugins according to their dependency tree...')
-        sorted_list = [y for y in \
-                        topological_sort([(x.name, set([r for r in x.clazz.requiresPlugins if r != 'admin'] + [z for z in \
                 # forget the requirements loaded for this plugin only: another plugin may still need them
                 plugin_required[:] = already_required
-                            x.clazz.loadAfterPlugins if z in plugin_dict])) for x in plugin_list])]
+                self.error('Could not load plugin %s' % plugin_name, exc_info=err)
 
         # a listed plugin may have been discarded above: also discard the plugins which require it, and so on
         while True:
@@ -927,6 +927,19 @@ class Parser(object):
                 self.error('Could not load plugin %s: it requires plugin(s) which could not be loaded: %s', x.name,
                            ', '.join([r for r in x.clazz.requiresPlugins if r not in names]))
                 plugin_list.remove(x)
+
+        plugin_dict = {x.name: x for x in plugin_list}      # dict(str, PluginData)
+        plugin_data = plugin_dict.pop('admin')              # remove admin plugin from dict
+        plugin_list.remove(plugin_data)                     # remove admin plugin from unsorted list
+        sorted_plugin_list.append(plugin_data)              # put admin plugin as first and discard from the sorting
+
+        # sort remaining plugins according to their inclusion requirements: since the admin plugin is always loaded
+        # first it is removed from the dependency sets (a plugin requiring 'admin' is otherwise reported as having a
+        # missing dependency, the admin plugin not being part of the sorting)
+        self.bot('Sorting plugins according to their dependency tree...')
+        sorted_list = [y for y in \
+                        topological_sort([(x.name, set([r for r in x.clazz.requiresPlugins if r != 'admin'] + [z for z in \
+                            x.clazz.loadAfterPlugins if z in plugin_dict])) for x in plugin_list])]
 
         for plugin_name in sorted_list:
             sorted_plugin_list.append(plugin_dict[plugin_name])
@@ -1394,7 +1407,11 @@ class Parser(object):
         Event handler thread.
         """
         while self.working:
-            added, expire, event = self.queue.get(True)
+            try:
+                # with a timeout: when another thread shuts B3 down no event may ever come to end this loop
+                added, expire, event = self.queue.get(True, 1)
+            except queue.Empty:
+                continue
             if event.type == self.getEventID('EVT_EXIT') or event.type == self.getEventID('EVT_STOP'):
                 self.working = False
 
@@ -1431,6 +1448,7 @@ class Parser(object):
         self.bot('Shutting down event handler')
 
         # releasing lock if it was set by self.shutdown() for instance
+        self.waitShutdown()
         if self.exiting.locked():
             self.exiting.release()
 
@@ -1520,29 +1538,98 @@ class Parser(object):
         """
         Shutdown B3.
         """
+        if not self.working:
+            return
+        self.exiting.acquire()
+        if not self.working:
+            # another thread shut B3 down while this one was waiting for the lock
+            self.exiting.release()
+            return
+        self._shuttingDown = True
         try:
-            if self.working and self.exiting.acquire():
-                self.bot('Shutting down...')
-                self.working = False
-                for k, plugin in list(self._plugins.items()):
+            self.bot('Shutting down...')
+            self.working = False
+            # a step which fails must not prevent the next ones
+            for k, plugin in list(self._plugins.items()):
+                try:
                     plugin.parseEvent(b3.events.Event(self.getEventID('EVT_STOP'), ''))
-                if self._cron:
-                    self.bot('Stopping cron')
+                except Exception as e:
+                    self.error('Plugin %s could not handle the shutdown: %s: %s', k, e.__class__.__name__, e)
+            if self._cron:
+                self.bot('Stopping cron')
+                try:
                     self._cron.stop()
-                if self.storage:
-                    self.bot('Shutting down database connection')
+                except Exception as e:
+                    self.error('Could not stop cron: %s', e)
+            if self.storage:
+                self.bot('Shutting down database connection')
+                try:
                     self.storage.shutdown()
-        except Exception as e:
-            self.error(e)
+                except Exception as e:
+                    self.error('Could not shut down the database connection: %s', e)
+        finally:
+            self._shuttingDown = False
+
+    def waitShutdown(self, timeout=15):
+        """
+        Wait (at most timeout seconds) for a shutdown() running in another thread to finish.
+        """
+        deadline = time.monotonic() + timeout
+        while self._shuttingDown and time.monotonic() < deadline:
+            time.sleep(0.05)
+
+    def requestStop(self):
+        """
+        Ask B3 to stop with exit status 0. Safe to call from a signal handler: it takes no lock another part of B3 uses
+        and does not log. watchStopRequest() must have been called before.
+        """
+        if not self.stopRequested:
+            self.stopRequested = True
+            self._stopEvent.set()
+
+    def watchStopRequest(self):
+        """
+        Start the thread which stops B3 once requestStop() is called.
+        """
+        self._stopEvent = threading.Event()
+        threading.Thread(target=self._stopWhenRequested, name='b3-stop', daemon=True).start()
+
+    def _stopWhenRequested(self):
+        def stop():
+            self.bot('TERM signal received: shutting down')
+            self.shutdown()
+
+        def give_up():
+            self.stopHealth(0)
+            self.warning('B3 did not stop within %s seconds: ending the process', self._stopTimeout)
+
+        self._stopEvent.wait()
+        try:
+            # in threads of their own: whatever blocks them, the process ends in time
+            threading.Thread(target=stop, name='b3-shutdown', daemon=True).start()
+            threading.Event().wait(self._stopTimeout)  # normally the main thread ends the process meanwhile
+            last = threading.Thread(target=give_up, name='b3-give-up', daemon=True)
+            last.start()
+            last.join(3)
+        finally:
+            os._exit(0)
+
+    def readsGameLog(self):
+        """
+        Whether this parser reads a game log. Those which override run() get the events from the game server instead.
+        """
+        return type(self).run is Parser.run
 
     def stopHealth(self, exitcode=None):
         """
         Close the control socket, write the health file one last time ("stopped", with the exit status) and stop
         updating it.
         """
-        if self.control:
-            self.control.stop()
-            self.control = None
+        if self.stopRequested:
+            exitcode = 0
+        control, self.control = self.control, None
+        if control:
+            control.stop()
         if self.health:
             self.health.stop(exitcode)
 
