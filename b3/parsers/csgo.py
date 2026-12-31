@@ -110,6 +110,10 @@ class CsgoParser(Parser):
     privateMsg = True
     OutputClass = Rcon
     PunkBuster = None
+
+    # sync() returns None when the server did not answer, {} only when its status lists nobody
+    emptySyncIsReliable = True
+
     last_killlocation_properties = None
     sm_plugins = None
 
@@ -866,7 +870,7 @@ class CsgoParser(Parser):
           self.game.sv_hostname
           self.game.mapName
         furthermore, discover connected players, refresh their ping and ip info
-        finally return a dict of <cid, client>
+        finally return a dict of <cid, client>, or None if the server did not answer
         """
         clients = dict()
         rv = self.output.write("status")
@@ -889,6 +893,8 @@ class CsgoParser(Parser):
                         client.ip = m.group('ip')
                         clients[client.cid] = client
 
+            if not clients and not re.search(r'^hostname:', rv, re.MULTILINE):
+                return None  # not a status: it does not tell that nobody is there
             return clients
 
     def getAvailableMaps(self):

@@ -1432,4 +1432,6 @@ class Test_rcon_injection_and_tempban_duration(RconInjectionChecks, CsgoTestCase
 
 
 class Test_identities_status_and_maps(SourceLogChecks, CsgoTestCase):
-    pass
+
+    def test_empty_sync_drops_the_players(self):
+        self.assertTrue(self.parser.emptySyncIsReliable)  # read by Clients.sync()

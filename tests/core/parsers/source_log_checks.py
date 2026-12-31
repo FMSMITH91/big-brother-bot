@@ -111,6 +111,15 @@ class SourceLogChecks(object):
         plugin.check()
         self.assertTrue(self.parser.clients.getByCID('2').isvar(plugin, 'highping'))
 
+    def test_sync_empty_server_and_unusable_answer(self):
+        self.connect_both()
+        self.status_response = 'Unknown command'
+        self.assertIsNone(self.parser.getPlayerList())
+        self.parser.clients.sync()
+        self.assertIsNotNone(self.parser.clients.getByCID('2'))
+        self.status_response = 'hostname: test\nplayers : 0 humans, 0 bots (20/0 max)\n#end\n'
+        self.assertEqual({}, self.parser.getPlayerList())
+
     def test_no_answer_to_status(self):
         self.connect_both()
         self.status_response = ''

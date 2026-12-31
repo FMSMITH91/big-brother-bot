@@ -1053,7 +1053,7 @@ class InsurgencyParser(Parser):
           self.game.sv_hostname
           self.game.mapName
         furthermore, discover connected players, refresh their ping and ip info
-        finally return a dict of <cid, client>
+        finally return a dict of <cid, client>, or None if the server did not answer
         """
         current_clients = dict()
         rv = self.output.write("status")
@@ -1078,6 +1078,8 @@ class InsurgencyParser(Parser):
                         client.ip = m.group('ip')
                         current_clients[client.cid] = client
             self.verbose2('Current Client List: %s' % current_clients)
+            if not current_clients and not re.search(r'^hostname:', rv, re.MULTILINE):
+                return None  # not a status: it does not tell that nobody is there
             return current_clients
 
     def getAllAvailableMaps(self):
