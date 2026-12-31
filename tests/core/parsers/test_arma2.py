@@ -621,3 +621,66 @@ class Test_chat_without_admin_plugin(EventParsingTestCase):
             self.parser.routeBattleyeEvent("""(Global) Bravo17: /help me""")
         # THEN
         self.assert_has_event("EVT_CLIENT_SAY", client=bravo17, data='/help me (Global)')
+
+
+class Test_player_identities(EventParsingTestCase):
+    """
+    BattlEye chat lines only hold a player name: they must never be attributed to another player.
+    """
+    BOSS = 'a' * 32
+    JOE = 'b' * 32
+
+    def setUp(self):
+        EventParsingTestCase.setUp(self)
+        self.join('0', 'Boss', '1.1.1.1', self.BOSS)
+
+    def join(self, cid, name, ip, guid):
+        self.parser.routeBattleyeEvent('Player #%s %s (%s:2304) connected' % (cid, name, ip))
+        self.parser.routeBattleyeEvent('Verified GUID (%s) of player #%s %s' % (guid, cid, name))
+        self.clear_events()
+
+    def speakers(self, line):
+        self.clear_events()
+        self.parser.routeBattleyeEvent(line)
+        return [(e.client.guid, e.data) for e in self.evt_queue if e.type == self.parser.getEventID('EVT_CLIENT_SAY')]
+
+    def test_name_differing_by_case(self):
+        self.join('1', 'boss', '2.2.2.2', self.JOE)
+        self.assertEqual(self.BOSS, self.parser.clients.getByCID('0').guid)
+        self.assertEqual(self.JOE, self.parser.clients.getByCID('1').guid)
+        self.assertEqual([(self.JOE, 'hi (Global)')], self.speakers('(Global) boss: hi'))
+        self.assertEqual([(self.BOSS, 'hi (Global)')], self.speakers('(Global) Boss: hi'))
+
+    def test_same_name(self):
+        self.join('1', 'Boss', '2.2.2.2', self.JOE)
+        self.assertEqual([], self.speakers('(Global) Boss: hi'))
+
+    def test_separator_in_name(self):
+        self.join('1', 'Boss: hey', '2.2.2.2', self.JOE)
+        self.assertEqual([], self.speakers('(Global) Boss: hey: hello'))
+        self.assertEqual([(self.BOSS, 'hello (Global)')], self.speakers('(Global) Boss: hello'))
+
+    def test_separator_in_the_name_of_the_only_player(self):
+        self.join('1', 'x: y', '2.2.2.2', self.JOE)
+        self.assertEqual([(self.JOE, 'a: b (Side)')], self.speakers('(Side) x: y: a: b'))
+
+    def test_unknown_name(self):
+        self.assertEqual([], self.speakers('(Global) nobody: hi'))
+
+    def test_leaving_player_is_found_by_slot(self):
+        self.join('1', 'boss', '2.2.2.2', self.JOE)
+        self.parser.routeBattleyeEvent('Player #1 boss disconnected')
+        self.assertIsNotNone(self.parser.clients.getByCID('0'))
+        self.assertIsNone(self.parser.clients.getByCID('1'))
+
+    def test_slot_reused_under_the_same_name(self):
+        # the "disconnected" message of the previous player was lost
+        self.parser.routeBattleyeEvent('Player #0 Boss (2.2.2.2:2304) connected')
+        self.assertFalse(self.parser.clients.getByCID('0').guid)
+        self.parser.routeBattleyeEvent('Verified GUID (%s) of player #0 Boss' % self.JOE)
+        self.assertEqual(self.JOE, self.parser.clients.getByCID('0').guid)
+
+    def test_player_back_in_another_slot(self):
+        self.join('5', 'Boss', '1.1.1.1', self.BOSS)
+        self.assertIsNone(self.parser.clients.getByCID('0'))
+        self.assertEqual([(self.BOSS, 'hi (Global)')], self.speakers('(Global) Boss: hi'))

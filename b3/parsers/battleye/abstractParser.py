@@ -29,12 +29,14 @@ import b3.parser
 import queue
 import re
 import sys
-import traceback
 import threading
 import time
 
 from b3.functions import prefixText
 from b3.functions import format_message
+from b3.parsers.identity import find_by_name
+from b3.parsers.identity import find_speaker
+from b3.parsers.identity import has_name
 from b3.parsers.battleye.rcon import Rcon as BattleyeRcon
 from b3.parsers.battleye.protocol import BattleyeServer
 from b3.parsers.battleye.protocol import CommandFailedError
@@ -214,6 +216,7 @@ class AbstractParser(b3.parser.Parser):
                 battleyeServerLogger.setLevel(logging.DEBUG)
 
         while self.working:
+            self.runTick(reading=bool(self._serverConnection and self._serverConnection.connected))
             if not self._serverConnection or not self._serverConnection.connected:
                 try:
                     self.setup_battleye_connection()
@@ -253,6 +256,7 @@ class AbstractParser(b3.parser.Parser):
         
         # exiting B3
         with self.exiting:
+            self.stopHealth(self.exitcode)
             # If !die or !restart was called, then  we have the lock only after parser.handleevent Thread releases it
             # and set self.working = False and this is one way to get this code is executed.
             # Else there was an unhandled exception above and we end up here. We get the lock instantly.
@@ -470,19 +474,28 @@ class AbstractParser(b3.parser.Parser):
         B3 CID   <--> cid
         B3 GUID  <--> guid
         """
-        client = None
-        if guid:
-            # try to get the client from the storage of already authed clients by guid
-            client = self.clients.getByGUID(guid)
-        if not client:
-            # try to get the client from the storage of already authed clients by name
-            client = self.clients.getByName(name)
+        if cid == 'Server':
+            return self.clients.getByCID(cid) or self.clients.newClient('Server', guid='Server', name='Server', hide=True)
+
+        client = self.clients.getByGUID(guid) if guid else None
+        if client and cid and client.cid != cid:
+            # the same player came back in another slot
+            client.disconnect()
+            client = None
+        if not client and cid:
+            client = self.clients.getByCID(cid)
+            if client and (not has_name(self, client, name) or (guid and client.guid and client.guid != guid)):
+                # the slot is now used by somebody else
+                if not auth:
+                    return None
+                client.disconnect()
+                client = None
+        elif not client and not guid:
+            client = find_by_name(self, name)
         if auth and not client and cid and name:
-            if cid == 'Server':
-                return self.clients.newClient('Server', guid='Server', name='Server', hide=True)
-            client = self.clients.newClient(cid, guid=guid, name=name, ip=ip)
+            client = self.clients.newClient(cid, guid=guid, name=name, ip=ip or '')
         return client
-    
+
     def getTeam(self, team):
         """
         Return a B3 team given the team value.
@@ -531,20 +544,9 @@ class AbstractParser(b3.parser.Parser):
         #(Global) Bravo17: global channel
         Player has sent a message to other players.
         """
-        name, sep, message = data.partition(': ')
-        self.debug('name = %s, message = %s, name length = %s' % (name, message, len(name)))
-
-        self.debug('Looking for client [%s]' % name)
-        client = self.getClient(name.lower(), auth=False)
-
+        client, text = find_speaker(self, data)
         if client is None:
-            self.warning("Could not get client: %s" % traceback.extract_tb(sys.exc_info()[2]))
             return
-        if client.cid == 'Server':
-            # ignore chat events for Server
-            return
-
-        text = message
 
         # existing commands can be prefixed with a '/' instead of usual prefixes
         cmdPrefix = '!'
@@ -576,8 +578,8 @@ class AbstractParser(b3.parser.Parser):
         Player has left the server.
         """
         parts = data.split(' ', 1)
-        name = parts[1]
-        client = self.getClient(name=name, cid=parts[0])
+        # the slot is free now, whatever the name we knew
+        client = self.clients.getByCID(parts[0])
         if client:
             client.disconnect() # this triggers the EVT_CLIENT_DISCONNECT event
         return None
@@ -591,6 +593,10 @@ class AbstractParser(b3.parser.Parser):
         data, sep, ip = data.rpartition('(')
         ip = ip.partition(':')[0]
         cid, sep, name = data.partition(' ')
+        client = self.clients.getByCID(cid)
+        if client and client.ip != ip:
+            # we missed that the previous player of this slot left
+            client.disconnect()
         self.getClient(cid=cid, name=name, ip=ip) # fires EVT_CLIENT_CONNECTED
 
     def OnBEGUID(self, data):
@@ -686,9 +692,14 @@ class AbstractParser(b3.parser.Parser):
         parts = data.partition('#')
         parts = parts[2].partition(' ')
         cid = parts[0]
+        parts_after_cid = parts[2]
         parts = parts[2].partition(' (')
         name = parts[0]
-        client = self.getClient(name=name, cid=cid)
+        client = self.clients.getByCID(cid)
+        if client and not parts_after_cid.startswith(client.name):
+            client = None
+        elif not client:
+            client = self.getClient(name=name, cid=cid)
         event = self.getEvent('EVT_BATTLEYE_SCRIPTLOG', data, client)
         self.debug('Script logged: slot: %s name %s data: %s' % (cid, name, data))
         return event
