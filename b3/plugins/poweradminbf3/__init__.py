@@ -1525,6 +1525,14 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
         """
         Perform Auto balance to keep teams balanced
         """
+        try:
+            self._balance_teams()
+        finally:
+            # the crontab runs only once: always plan the next check
+            self._run_autobalancer = False
+            self.start_autobalance_cron()
+
+    def _balance_teams(self):
         clients = self.console.clients.getList()
         team1, team2 = self.count_teams(clients)
         self.set_swap_threshold(team1+team2)
@@ -1562,9 +1570,6 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
                     players_to_move = team2more//2
                     self.auto_move_players( 2, players_to_move)
 
-        self._run_autobalancer = False
-        self.start_autobalance_cron()
-
     def auto_move_players(self, team, players):
         if team == 1:
             newteam = 2
@@ -1579,7 +1584,12 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
             if cl:
                 if cl.teamId == team and cl.maxLevel <= self._no_autoassign_level:
                     if self._run_autobalancer:
-                        self._movePlayer(cl, newteam)
+                        try:
+                            self._movePlayer(cl, newteam)
+                        except CommandFailedError as err:
+                            # i.e. the player has just left
+                            self.warning('could not move %s: %s' % (cl.name, err))
+                            continue
                         self.console.say('Moving %s to team %s' % (cl.name, newteam))
                         self.debug('Moving %s to team %s' % (cl.name, newteam))
                         players -= 1
