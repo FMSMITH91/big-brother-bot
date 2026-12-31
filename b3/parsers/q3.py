@@ -742,44 +742,6 @@ class Q3Parser(AbstractParser):
         else:
             return 'no nextmap set or it is in an unrecognized format !'
 
-    def findNextMap(self, data):
-        # "nextmap" is: "vstr next4; echo test; vstr aupo3; map oasago2"
-        # the last command in the line is the one that decides what is the next map
-        # in a case like : map oasago2; echo test; vstr nextmap6; vstr nextmap3
-        # the parser will recursively look each last vstr var, and if it can't find a map,
-        # fallback to the last map command
-        self.debug('extracting nextmap name from: %s' % data)
-        nextmapregex = re.compile(r'.*("|;)\s*('
-                                  r'(?P<vstr>vstr (?P<vstrnextmap>[a-z0-9_]+))|'
-                                  r'(?P<map>map (?P<mapnextmap>[a-z0-9_]+)))', re.IGNORECASE)
-        m = re.match(nextmapregex, data)
-        if m:
-            if m.group('map'):
-                self.debug('found nextmap: %s' % (m.group('mapnextmap')))
-                return m.group('mapnextmap')
-            elif m.group('vstr'):
-                self.debug('nextmap is redirecting to var: %s' % (m.group('vstrnextmap')))
-                data = self.write(m.group('vstrnextmap'))
-                result = self.findNextMap(data) # recursively dig into the vstr vars to find the last map called
-                if result:
-                    # if a result was found in a deeper level, then we return it to the upper level,
-                    # until we get back to the root level
-                    return result
-                else:
-                    # if none could be found, then try to find a map command in the current string
-                    nextmapregex = re.compile(r'.*("|;)\s*(?P<map>map (?P<mapnextmap>[a-z0-9_]+))"', re.IGNORECASE)
-                    m = re.match(nextmapregex, data)
-                    if m.group('map'):
-                        self.debug('found nextmap: %s' % (m.group('mapnextmap')))
-                        return m.group('mapnextmap')
-                    else:
-                        # if none could be found, we go up a level by returning None (remember this is done recursively)
-                        self.debug('no nextmap found in this string!')
-                        return None
-        else:
-            self.debug('no nextmap found in this string!')
-            return None
-
     def rotateMap(self):
         """
         Load the next map/level
@@ -800,6 +762,7 @@ class Q3Parser(AbstractParser):
             return self.kick(client, reason, admin, silent)
         elif isinstance(client, str) and re.match('^[0-9]+$', client):
             self.write(self.getCommand('ban', cid=client, reason=reason))
+            self.write(self.getCommand('kick', cid=client, reason=reason))
             return
         elif not client.id:
             # no client id, database must be down, do tempban
@@ -821,6 +784,8 @@ class Q3Parser(AbstractParser):
             # ban by cid
             self.debug('EFFECTIVE BAN : %s', self.getCommand('ban', cid=client.cid, reason=reason))
             self.write(self.getCommand('ban', cid=client.cid, reason=reason))
+            # ioquake3's banaddr does not disconnect the player, and Quake 3 1.32 does not have it
+            self.write(self.getCommand('kick', cid=client.cid, reason=reason))
 
         if not silent and fullreason != '':
             self.say(fullreason)
@@ -838,24 +803,24 @@ class Q3Parser(AbstractParser):
         """
         data = self.write(self.getCommand('banlist', cid=-1))
         if not data:
-            self.debug('ERROR: unban cannot be done, no ban list returned')
+            self.debug('The server returned no ban list')
+        found = [int(m.group('cid')) for m in (self._reBanList.match(line.strip()) for line in (data or '').split('\n'))
+                 if m and m.group('ip') == client.ip]
+        # deleting a ban renumbers those after it: start with the last one
+        for number in sorted(found, reverse=True):
+            command = self.getCommand('unbanByIp', cid=number, reason=reason)
+            self.write(command)
+            self.debug('EFFECTIVE UNBAN : %s', command)
+
+        if admin:
+            variables = self.getMessageVariables(client=client, reason=reason, admin=admin)
+            fullreason = self.getMessage('unbanned_by', variables)
         else:
-            for line in data.split('\n'):
-                m = re.match(self._reBanList, line.strip())
-                if m:
-                    if m.group('ip') == client.ip:
-                        self.write(self.getCommand('unbanByIp', cid=m.group('cid'), reason=reason))
-                        self.debug('EFFECTIVE UNBAN : %s',self.getCommand('unbanByIp', cid=m.group('cid')))
+            variables = self.getMessageVariables(client=client, reason=reason)
+            fullreason = self.getMessage('unbanned', variables)
 
-                if admin:
-                    variables = self.getMessageVariables(client=client, reason=reason, admin=admin)
-                    fullreason = self.getMessage('unbanned_by', variables)
-                else:
-                    variables = self.getMessageVariables(client=client, reason=reason)
-                    fullreason = self.getMessage('unbanned', variables)
-
-                if not silent and fullreason != '':
-                    self.say(fullreason)
+        if not silent and fullreason != '':
+            self.say(fullreason)
 
     def getPlayerPings(self, filter_client_ids=None):
         """
@@ -885,7 +850,10 @@ class Q3Parser(AbstractParser):
         look for inconsistencies. If required call the client.disconnect() method to remove
         a client from self.clients.
         """
-        plist = self.getPlayerList()
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         mlist = dict()
         for cid, c in plist.items():
             client = self.getByCidOrJoinPlayer(cid)

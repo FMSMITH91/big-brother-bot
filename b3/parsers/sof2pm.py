@@ -35,7 +35,8 @@ class Sof2PmParser(Sof2Parser):
     privateMsg = True
 
     _commands = {
-        'ban': 'addip %(cid)s',
+        # addip takes an address, not a slot: B3 kicks a banned player when he comes back
+        'ban': 'clientkick %(cid)s',
         'kick': 'clientkick %(cid)s',
         'message': 'tell %(cid)s %(message)s',
         'say': 'say %(message)s',

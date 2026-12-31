@@ -223,7 +223,10 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
         a client from self.clients.
         """
         self.debug('Synchronizing clients')
-        plist = self.getPlayerList(maxRetries=4)
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         self.verbose2('plist: %s' % plist)
         mlist = {}
 

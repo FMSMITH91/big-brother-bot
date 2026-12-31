@@ -52,7 +52,8 @@ class WopParser(AbstractParser):
         'say': 'say %(message)s',
         'set': 'set %(name)s "%(value)s"',
         'kick': 'clientkick %(cid)s',
-        'ban': 'addip %(cid)s',
+        # addip takes an address, not a slot: B3 kicks a banned player when he comes back
+        'ban': 'clientkick %(cid)s',
         'tempban': 'clientkick %(cid)s',
     }
 

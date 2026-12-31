@@ -44,13 +44,15 @@ class EtParser(AbstractParser):
     _logSync = 2
 
     _commands = {
-        'ban': 'banid %(cid)s %(reason)s',
-        'kick': 'clientkick %(cid)s %(reason)s',
+        # clientkick <slot> [<seconds the address stays banned>], 300 by default: any further word is a usage error
+        # (g_svcmds.c of ET and ET: Legacy). The game has no ban by guid: B3 kicks a banned player when he comes back.
+        'ban': 'clientkick %(cid)s',
+        'kick': 'clientkick %(cid)s 0',
         # vanilla ET 2.60b has no qsay command (it broadcast "server: qsay ..."): say exists everywhere
         'message': 'say %(message)s',
         'say': 'say %(message)s',
         'set': 'set %(name)s %(value)s',
-        'tempban': 'clientkick %(cid)s %(reason)s'
+        'tempban': 'clientkick %(cid)s'
     }
 
     _eventMap = {
@@ -76,11 +78,12 @@ class EtParser(AbstractParser):
         # 1536:34sayteamc: 17: ^1[^7DP^1]^4Timekiller: ^4ammo ^2here !!!!!
         re.compile(r'^(?P<action>[a-z]+):\s*(?P<data>(?P<cid>[0-9]+):\s*(?P<name>.+):\s+(?P<text>.*))$', re.IGNORECASE),
 
+        # Kill: <killer> <victim> <means of death> (g_combat.c player_die)
         # 1536:37Kill: 1 18 9: ^1klaus killed ^1[pura]fox.nl by MOD_MP40
         re.compile(r'^(?P<action>[a-z]+):\s*'
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
                    r'(?P<acid>[0-9]+)\s'
+                   r'(?P<cid>[0-9]+)\s'
                    r'(?P<aweap>[0-9]+):\s*'
                    r'(?P<text>.*))$', re.IGNORECASE),
 

@@ -57,14 +57,14 @@ class AbstractParser(b3.parser.Parser):
     _logSync = 2
 
     _commands = {
-        'ban': 'banid %(cid)s %(reason)s',
-        'kick': 'clientkick %(cid)s %(reason)s',
+        'ban': 'clientkick %(cid)s',
+        'kick': 'clientkick %(cid)s',
         'kickbyfullname': 'kick %(name)s',
         'message': 'tell %(cid)s %(message)s',
         'moveToTeam': 'forceteam %(cid)s %(team)s',
         'say': 'say %(message)s',
         'set': 'set %(name)s "%(value)s"',
-        'tempban': 'clientkick %(cid)s %(reason)s',
+        'tempban': 'clientkick %(cid)s',
     }
 
     _eventMap = {
@@ -94,11 +94,12 @@ class AbstractParser(b3.parser.Parser):
                    r'(?P<name>.+):\s+'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
+        # Kill: <killer> <victim> <means of death>
         # 1536:37Kill: 1 18 9: ^1klaus killed ^1[pura]fox.nl by MOD_MP40
         re.compile(r'^(?P<action>[a-z]+):\s*'
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
                    r'(?P<acid>[0-9]+)\s'
+                   r'(?P<cid>[0-9]+)\s'
                    r'(?P<aweap>[0-9]+):\s*'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
@@ -753,7 +754,8 @@ class AbstractParser(b3.parser.Parser):
 
         if self.PunkBuster:
             self.PunkBuster.kick(client, 0.5, reason)
-        else:
+        elif client.cid is not None:
+            # not for a player who is offline: ET reads 'None' as slot 0
             self.write(self.getCommand('kick', cid=client.cid, reason=reason))
 
         if admin:
@@ -781,6 +783,11 @@ class AbstractParser(b3.parser.Parser):
         """
         # We get here if a name was given, and the name was not found as a client
         # This will allow the kicking of non autenticated players
+        if client.strip().lower() in ('all', 'allbots'):
+            # not a name for the engine: "kick all" kicks everyone, whatever their level
+            if admin:
+                admin.message('^7Invalid parameters')
+            return
         if 'kickbyfullname' in list(self._commands.keys()):
             self.debug('Trying kick by full name: %s for %s' % (client, reason))
             result = self.write(self.getCommand('kickbyfullname', name=client))
@@ -813,7 +820,7 @@ class AbstractParser(b3.parser.Parser):
             # bans will only last 7 days, this is a failsafe incase a ban cant
             # be removed from punkbuster
             #self.PunkBuster.kick(client, 1440 * 7, reason)
-        else:
+        elif client.cid is not None:
             self.write(self.getCommand('ban', cid=client.cid, reason=reason))
 
         if admin:
@@ -892,7 +899,7 @@ class AbstractParser(b3.parser.Parser):
                 duration = 1440
 
             self.PunkBuster.kick(client, duration, reason)
-        else:
+        elif client.cid is not None:
             self.write(self.getCommand('tempban', cid=client.cid, reason=reason))
 
         if not silent and fullreason != '':
@@ -1166,6 +1173,43 @@ class AbstractParser(b3.parser.Parser):
     def getNextMap(self):
         pass
 
+    def findNextMap(self, data, seen=()):
+        """
+        Return the map the "nextmap" cvar leads to, or None.
+        """
+        # "nextmap" is: "vstr next4; echo test; vstr aupo3; map oasago2"
+        # the last command in the line is the one that decides what is the next map
+        # in a case like : map oasago2; echo test; vstr nextmap6; vstr nextmap3
+        # the parser will recursively look at the last vstr var, and if it can't find a map there,
+        # fallback to the last map command
+        self.debug('Extracting nextmap name from: %s' % data)
+        commands = re.findall(r'(?:"|;)\s*(vstr|map) ([a-z0-9_]+)', data or '', re.IGNORECASE)
+        if not commands:
+            self.debug('No nextmap found in this string')
+            return None
+        kind, value = commands[-1]
+        if kind.lower() == 'vstr':
+            # cvars which lead back to one another have no next map
+            if value.lower() not in seen:
+                self.debug('Nextmap is redirecting to var: %s' % value)
+                nextmap = self.findNextMap(self.write(value), seen + (value.lower(),))
+                if nextmap:
+                    return nextmap
+            maps = [v for k, v in commands if k.lower() == 'map']
+            value = maps[-1] if maps else None
+        self.debug('Found nextmap: %s' % value)
+        return value
+
+    def getPlayerListForSync(self):
+        """
+        Return getPlayerList(), or None when it is empty although the server did not say that nobody is connected
+        (no answer to rcon): Clients.sync() then keeps the clients.
+        """
+        players = self.getPlayerList(maxRetries=4)
+        if players:
+            return players
+        return players if self.getStatusRows() == {} else None
+
     def sync(self):
         """
         For all connected players returned by self.get_player_list(), get the matching Client
@@ -1176,7 +1220,10 @@ class AbstractParser(b3.parser.Parser):
         occupy. On map change, a player A on slot 1 can leave making room for player B who
         connects on slot 1.
         """
-        plist = self.getPlayerList()
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         mlist = {}
 
         for cid, c in plist.items():
@@ -1253,7 +1300,7 @@ class AbstractParser(b3.parser.Parser):
             sclient = this.findClientPrompt(cid, client)
             if sclient:
                 if sclient.cid == client.cid:
-                    this.console.say(self.getMessage('kick_self', client.exactName))
+                    this.console.say(this.getMessage('kick_self', client.exactName))
                     return True
                 elif sclient.maxLevel >= client.maxLevel:
                     if sclient.maskGroup:

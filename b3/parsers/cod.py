@@ -823,7 +823,10 @@ class CodParser(AbstractParser):
         a client from self.clients.
         """
         self.debug('synchronising clients...')
-        plist = self.getPlayerList(maxRetries=4)
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         mlist = {}
 
         for cid, c in plist.items():

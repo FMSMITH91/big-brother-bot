@@ -53,7 +53,8 @@ class Sof2Parser(AbstractParser):
     _line_color_prefix = ''
 
     _commands = {
-        'ban': 'addip %(cid)s',
+        # addip takes an address, not a slot: B3 kicks a banned player when he comes back
+        'ban': 'clientkick %(cid)s',
         'kick': 'clientkick %(cid)s',
         'message': 'say %(message)s',
         'say': 'say %(message)s',
@@ -528,16 +529,9 @@ class Sof2Parser(AbstractParser):
             return None
 
         ## Fix attacker
-        if match.group('aweap') in (
-                self.MOD_MM1_GRENADE_LAUNCHER, self.MOD_RPG7_LAUNCHER, self.MOD_M84_GRENADE, self.MOD_SMOHG92_GRENADE,
-                self.MOD_ANM14_GRENADE, self.MOD_M15_GRENADE, self.MOD_WATER, self.MOD_FALLING, self.MOD_SUICIDE,
-                self.MOD_TRIGGER_HURT, self.MOD_M4_ASSAULT_RIFLE_ALT, self.MOD_M84_GRENADE_ALT,
-                self.MOD_SMOHG92_GRENADE_ALT, self.MOD_ANM14_GRENADE_ALT, self.MOD_M15_GRENADE_ALT):
-
-            # those kills should be considered suicides
-            self.debug('OnKill: mm1_grenade_launcher/rpg7_launcher/m84_grenade/smohg92_grenade/anm14/m15_grenade/water/'
-                       'suicide/trigger_hurt/m4_assault_rifle_alt/m84_grenade_alt/smohg92_grenade_alt/anm14_alt/'
-                       'm15_grenade_alt should be suicides')
+        if weapon in (self.MOD_WATER, self.MOD_FALLING, self.MOD_SUICIDE, self.MOD_TRIGGER_HURT):
+            # those kills should be considered suicides (explosives are not: the log names who fired them)
+            self.debug('OnKill: water/falling/suicide/trigger_hurt should be suicides')
             attacker = victim
         else:
             attacker = self.clients.getByCID(match.group('acid'))

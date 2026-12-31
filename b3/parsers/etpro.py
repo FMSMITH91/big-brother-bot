@@ -68,7 +68,7 @@ class EtproParser(AbstractParser):
         'say': 'cpmsay %(message)s',
         'set': 'set %(name)s "%(value)s"',
         'kick': 'clientkick %(cid)s',
-        'ban': 'banid %(cid)s',
+        'ban': 'clientkick %(cid)s',  # ET has no banid: B3 kicks a banned player when he comes back
         'tempban': 'clientkick %(cid)s'}
 
     _eventMap = {
@@ -612,7 +612,10 @@ class EtproParser(AbstractParser):
         look for inconsistencies. If required call the client.disconnect() method to remove
         a client from self.clients.
         """
-        plist = self.getPlayerList()
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         mlist = {}
         for cid, c in plist.items():
             client = self.clients.getByCID(cid)
@@ -621,7 +624,7 @@ class EtproParser(AbstractParser):
                     if client.guid == c['guid']:
                         # player matches
                         self.debug('in-sync %s == %s (cid: %s - slotid: %s)', client.guid, c['guid'], client.cid,
-                                   c['cid'])
+                                   cid)
                         mlist[str(cid)] = client
                     else:
                         self.debug('no-sync %s <> %s (disconnecting %s from slot %s)', client.guid, c['guid'],
@@ -630,7 +633,7 @@ class EtproParser(AbstractParser):
                 elif client.ip and 'ip' in c:
                     if client.ip == c['ip']:
                         # player matches
-                        self.debug('in-sync %s == %s (cid: %s == slotid: %s)', client.ip, c['ip'], client.cid, c['cid'])
+                        self.debug('in-sync %s == %s (cid: %s == slotid: %s)', client.ip, c['ip'], client.cid, cid)
                         mlist[str(cid)] = client
                     else:
                         self.debug('no-sync %s <> %s (disconnecting %s from slot %s)', client.ip, c['ip'], client.name,

@@ -51,7 +51,8 @@ class Smg11Parser(AbstractParser):
         'say': 'say %(message)s',
         'set': 'set %(name)s "%(value)s"',
         'kick': 'clientkick %(cid)s',
-        'ban': 'banClient %(cid)s',
+        # banClient only told id's authorize server: B3 kicks a banned player when he comes back
+        'ban': 'clientkick %(cid)s',
         'tempban': 'clientkick %(cid)s',
     }
 
@@ -522,45 +523,6 @@ class Smg11Parser(AbstractParser):
 
         return gametype
 
-    def findNextMap(self, data):
-        # "nextmap" is: "vstr next4; echo test; vstr aupo3; map oasago2"
-        # the last command in the line is the one that decides what is the next map
-        # in a case like : map oasago2; echo test; vstr nextmap6; vstr nextmap3
-        # the parser will recursively look each last vstr var, and if it can't find a map,
-        # fallback to the last map command
-        self.debug('Extracting nextmap name from: %s' % data)
-        nextmapregex = re.compile(r'.*("|;)\s*('
-                                  r'(?P<vstr>vstr (?P<vstrnextmap>[a-z0-9_]+))|'
-                                  r'(?P<map>map (?P<mapnextmap>[a-z0-9_]+)))', re.IGNORECASE)
-        m = re.match(nextmapregex, data)
-        if m:
-            if m.group('map'):
-                self.debug('Found nextmap: %s' % (m.group('mapnextmap')))
-                return m.group('mapnextmap')
-            elif m.group('vstr'):
-                self.debug('Nextmap is redirecting to var: %s' % (m.group('vstrnextmap')))
-                data = self.write(m.group('vstrnextmap'))
-                result = self.findNextMap(data)  # recursively dig into the vstr vars to find the last map called
-                if result:
-                    # if a result was found in a deeper level,
-                    # then we return it to the upper level,
-                    # until we get back to the root level
-                    return result
-                else:
-                    # if none could be found, then try to find a map command in the current string
-                    nextmapregex = re.compile(r'.*("|;)\s*(?P<map>map (?P<mapnextmap>[a-z0-9_]+))"', re.IGNORECASE)
-                    m = re.match(nextmapregex, data)
-                    if m.group('map'):
-                        self.debug('Found nextmap: %s' % (m.group('mapnextmap')))
-                        return m.group('mapnextmap')
-                    else:
-                    # if none could be found, we go up a level by returning None (remember this is done recursively)
-                        self.debug('No nextmap found in this string')
-                        return None
-        else:
-            self.debug('No nextmap found in this string')
-            return None
-
     def connectClient(self, ccid):
         s = 'status'
         if self.PunkBuster:
@@ -687,7 +649,10 @@ class Smg11Parser(AbstractParser):
         look for inconsistencies. If required call the client.disconnect() method to remove
         a client from self.clients.
         """
-        plist = self.getPlayerList()
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         mlist = dict()
         for cid, c in plist.items():
             client = self.getByCidOrJoinPlayer(cid)

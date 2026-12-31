@@ -618,6 +618,13 @@ class Wop15Parser(AbstractParser):
     #                                                                                                                  #
     ####################################################################################################################
 
+    def ban(self, client, reason='', admin=None, silent=False, *kwargs):
+        cid = client if isinstance(client, str) else client.cid
+        AbstractParser.ban(self, client, reason, admin, silent)
+        if cid is not None:
+            # ioquake3's banAddr does not disconnect the player
+            self.write(self.getCommand('kick', cid=cid))
+
     def getNextMap(self):
         pass
 
