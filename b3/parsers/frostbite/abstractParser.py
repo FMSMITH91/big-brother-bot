@@ -1072,7 +1072,11 @@ class AbstractParser(b3.parser.Parser):
             if len(shortmaplist) > 0:
                 shortmaplist.sort(key=lambda mn: levenshteinDistance(data, mn.strip()))
                 self.debug("Shortmaplist sorted by distance : %s" % shortmaplist)
-                match = shortmaplist[:3]
+                if len(shortmaplist) == 1:
+                    # one match: callers expect its level name
+                    match = [supportedEasyNames[shortmaplist[0]]]
+                else:
+                    match = shortmaplist[:3]
             else:
                 easyNames = list(supportedEasyNames.keys())
                 easyNames.sort(key=lambda mn: levenshteinDistance(data, mn.strip()))
