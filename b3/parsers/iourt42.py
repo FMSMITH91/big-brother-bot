@@ -104,16 +104,18 @@ class Iourt42Client(Client):
             return False
 
         self.authorizing = True
-        client_id, guid = self.id, self.guid
+        guid = self.guid
+        before = {k: getattr(self, k) for k in ('_id', '_guid', '_pbid', '_groupBits', '_connections')}
         try:
             return self._authorize()
         except Exception as e:
             # typically a database error: it tells nothing about who this player is, so he is neither authenticated
-            # nor stored as a new player
+            # nor stored as a new player. The parser tries again later (see Iourt41Parser.retryAuth)
             self.console.error("Auth failed for client %s", guid, exc_info=e)
             self.authed = False
-            self.id = client_id
-            self._guid = guid
+            for k, v in before.items():
+                setattr(self, k, v)
+            self.refreshLevel()
             return False
         finally:
             self.authorizing = False
@@ -402,8 +404,8 @@ class Iourt42Parser(Iourt41Parser):
     # /rcon auth-whois replies patterns
     # 'auth: id: 0 - name: ^7Courgette - login: courgette - notoriety: serious - level: -1  \n'
     _re_authwhois = re.compile(r'^auth: id: (?P<cid>\d+) - '
-                               r'name: \^7(?P<name>.+?) - '
-                               r'login: (?P<login>.*?) - '
+                               r'name: \^7(?P<name>.+) - '  # greedy: a name may contain ' - login: ...'
+                               r'login: (?P<login>\S*) - '
                                r'notoriety: (?P<notoriety>.+?) - '
                                r'level: (?P<level>-?\d+?)(?:\s+- (?P<extra>.*))?\s*$', re.MULTILINE)
 
@@ -712,6 +714,7 @@ class Iourt42Parser(Iourt41Parser):
                     if hasattr(client, 'gear') and k == 'gear' and client.gear != v:
                         self.queueEvent(b3.events.Event(self.getEventID('EVT_CLIENT_GEAR_CHANGE'), v, client))
                 self.updateClientFromUserinfo(client, bclient)
+                self.retryAuth(client)
             else:
                 # make a new client
                 if 'cl_guid' in bclient:
@@ -719,13 +722,10 @@ class Iourt42Parser(Iourt41Parser):
                 else:
                     guid = 'unknown'
 
-                if 'authl' in bclient:
-                    # authl contains FSA since UrT 4.2.022
-                    fsa = bclient['authl']
-                else:
-                    # query FrozenSand Account
-                    auth_info = self.queryClientFrozenSandAccount(bclient['cid'])
-                    fsa = auth_info.get('login', None)
+                # the Frozen Sand account decides who the player is: only the server's answer counts, never the 'authl'
+                # key of the userinfo, which the player can write himself
+                auth_info = self.queryClientFrozenSandAccount(bclient['cid'])
+                fsa = auth_info.get('login', None)
 
                 # v1.0.17 - mindriot - 02-Nov-2008
                 if 'name' not in bclient:
@@ -1241,7 +1241,7 @@ class Iourt42Parser(Iourt41Parser):
             return dict()
 
         m = self._re_authwhois.match(data)
-        if m:
+        if m and m.group('cid') == str(cid):
             return m.groupdict()
         else:
             return {}

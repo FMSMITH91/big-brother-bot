@@ -244,3 +244,91 @@ class Test_auth_database_error(IourtTestCase):
         client = Client(console=parser, name='Joe', guid=GUID_JOE, pbid=pbid or '', groupBits=128)
         client.save()
         return client.id
+
+
+class Test_auth_retry(IourtTestCase):
+
+    USERINFO = r'3 \ip\1.2.3.4:27960\name\Joe\cl_guid' + '\\' + GUID_JOE
+
+    def test_player_is_authenticated_when_the_database_is_back(self):
+        lines = ('ClientUserinfo: ' + self.USERINFO, 'say: 3 Joe: hello', 'ClientBegin: 3')
+        for line in lines:
+            for parser in self.each(versions=('42', '43')):
+                now = [1000]
+                parser.time = lambda: now[0]
+                known = Test_auth_database_error.known(parser, None)
+                original, parser.storage.getClient = parser.storage.getClient, Mock(side_effect=Exception('gone away'))
+                parser.parseLine('ClientUserinfo: ' + self.USERINFO)
+                client = parser.clients.getByCID('3')
+                self.assertFalse(client.authed)
+                # WHEN lines arrive during the outage THEN the storage is not asked for each one
+                now[0] += 60
+                tried = parser.storage.getClient.call_count
+                for _ in range(5):
+                    parser.parseLine(line)
+                self.assertEqual(tried + 1, parser.storage.getClient.call_count)
+                self.assertFalse(client.authed)
+                # WHEN the database is back
+                parser.storage.getClient = original
+                now[0] += 60
+                parser.parseLine(line)
+                # THEN
+                self.assertIs(client, parser.clients.getByCID('3'))
+                self.assertEqual((True, known, 128), (client.authed, client.id, client.groupBits))
+
+    def test_failure_after_the_player_was_found_leaves_no_rights(self):
+        for parser in self.each(versions=('42', '43')):
+            Test_auth_database_error.known(parser, 'joe_fsa')
+            parser.storage.setClient = Mock(side_effect=Exception('gone away'))
+            client = parser.clients.newClient('3', name='Joe', guid=GUID_JOE, ip='1.2.3.4')
+            self.assertEqual((False, 0, 0), (client.authed, client.id, client.maxLevel))
+            # the account of the database row was not confirmed by the server
+            self.assertFalse(client.pbid)
+
+
+class Test_frozen_sand_account(IourtTestCase):
+
+    def admin(self, parser):
+        from b3.clients import Client
+        client = Client(console=parser, name='Boss', guid=GUID_JACK, pbid='boss', groupBits=128)
+        client.save()
+        return client.id
+
+    def join(self, parser, whois, extra=''):
+        original = parser.write
+        parser.write = lambda cmd, *a, **kw: whois if cmd == 'auth-whois 3' else original(cmd, *a, **kw)
+        parser.parseLine('ClientUserinfo: ' + Test_auth_retry.USERINFO + extra)
+        return parser.clients.getByCID('3')
+
+    def test_account_claimed_in_the_userinfo(self):
+        for whois in ('auth: id: 3 - name: ^7Joe - login:  - notoriety: 0 - level: 0  - ^7no account',
+                      'auth: id: 3 - name: ^7Joe - login: joe - notoriety: basic - level: -1', ''):
+            for parser in self.each(versions=('42', '43')):
+                admin_id = self.admin(parser)
+                client = self.join(parser, whois, r'\authl\boss')
+                self.assertTrue(client.authed)
+                self.assertNotEqual(admin_id, client.id)
+                self.assertEqual((0, 'joe' if 'joe' in whois else ''), (client.maxLevel, client.pbid))
+                # WHEN the claim comes later
+                parser.parseLine('ClientUserinfo: ' + Test_auth_retry.USERINFO + r'\authl\boss2')
+                self.assertNotIn('boss', client.pbid)
+
+    def test_account_confirmed_by_the_server(self):
+        for parser in self.each(versions=('42', '43')):
+            admin_id = self.admin(parser)
+            client = self.join(parser, 'auth: id: 3 - name: ^7Joe - login: boss - notoriety: basic - level: -1')
+            self.assertEqual((True, admin_id, 128), (client.authed, client.id, client.groupBits))
+
+    def test_name_which_looks_like_an_answer(self):
+        for parser in self.each(versions=('42', '43')):
+            admin_id = self.admin(parser)
+            client = self.join(parser, 'auth: id: 3 - name: ^7a - login: boss - notoriety: 1 - login:  - notoriety: 0'
+                                       ' - level: 0  - ^7no account')
+            self.assertNotEqual(admin_id, client.id)
+            self.assertEqual('', client.pbid)
+
+    def test_answer_about_another_slot(self):
+        for parser in self.each(versions=('42', '43')):
+            admin_id = self.admin(parser)
+            client = self.join(parser, 'auth: id: 1 - name: ^7Boss - login: boss - notoriety: basic - level: -1')
+            self.assertNotEqual(admin_id, client.id)

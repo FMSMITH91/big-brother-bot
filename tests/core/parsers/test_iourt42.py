@@ -539,9 +539,10 @@ class Test_OnClientuserinfo(Iourt42TestCase):
         self.assertEqual('11.22.33.44', client.ip)
         self.assertEqual('laCourge^7', client.exactName)
         self.assertEqual('laCourge', client.name)
-        self.assertEqual('lacourge', client.pbid)
+        # the player wrote authl himself: the server did not confirm any account
+        self.assertEqual('', client.pbid)
         self.assertEqual('00000000011111111122222223333333', client.guid)
-        self.assertEqual(self.console.queryClientFrozenSandAccount.call_count, 0)
+        self.assertEqual(self.console.queryClientFrozenSandAccount.call_count, 2) # both on connect and auth
 
     @unittest.skip("need to validate rcon responses from real 4.2 gameserver")
     def test_bot(self):

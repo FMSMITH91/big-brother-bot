@@ -50,6 +50,7 @@ class Iourt41Parser(AbstractParser):
     _logSync = 2
     _maplist = None
     _empty_name_default = 'EmptyNameDefault'
+    _authRetryDelay = 10  # seconds
 
     _commands = {
         'ban': 'addip %(cid)s',
@@ -515,6 +516,7 @@ class Iourt41Parser(AbstractParser):
                     if hasattr(client, 'gear') and k == 'gear' and client.gear != v:
                         self.queueEvent(b3.events.Event(self.getEventID('EVT_CLIENT_GEAR_CHANGE'), v, client))
                 self.updateClientFromUserinfo(client, bclient)
+                self.retryAuth(client)
             else:
                 # make a new client
                 if self.PunkBuster:
@@ -1392,6 +1394,20 @@ class Iourt41Parser(AbstractParser):
 
         return datatransformed
 
+    def retryAuth(self, client):
+        """
+        Authenticate a connected player whose authentication failed when he joined (storage outage), at most once
+        every _authRetryDelay seconds.
+        """
+        if client.authed or client.authorizing or client.bot or client.hide or not client.guid:
+            return
+        now = self.time()
+        if now - max(client.timeAdd, getattr(client, '_lastAuthRetry', 0)) < self._authRetryDelay:
+            return
+        client._lastAuthRetry = now
+        self.debug('trying again to authenticate %s', client.name)
+        client.auth()
+
     def getByCidOrJoinPlayer(self, cid):
         """
         Return the client matchign the given string.
@@ -1399,7 +1415,8 @@ class Iourt41Parser(AbstractParser):
         """
         client = self.clients.getByCID(cid)
         if client:
-            return client
+            self.retryAuth(client)
+            return self.clients.getByCID(cid)  # None when he was found to be banned
         else:
             userinfostring = self.queryClientUserInfoByCid(cid)
             if userinfostring:
