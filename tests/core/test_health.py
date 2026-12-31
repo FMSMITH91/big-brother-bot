@@ -86,9 +86,9 @@ class Test_document(HealthCase):
         self.health.state = 'running'
         self.assertEqual("the game server's events are not being read", self.read()['reason'])
         from b3.parsers.chiv import ChivParser
-        from b3.parsers.cod import CodParser
+        from b3.parser import Parser
         self.assertFalse(object.__new__(ChivParser).readsGameLog())
-        self.assertTrue(object.__new__(CodParser).readsGameLog())
+        self.assertTrue(object.__new__(type('LogParser', (Parser,), {})).readsGameLog())
 
     def test_bad_rcon_password(self):
         self.health.state = 'running'
