@@ -111,6 +111,27 @@ class Test_windows_installer(unittest.TestCase):
         minor = '.'.join(build_installer.EMBED_VERSION.split('.')[:2])
         self.assertIn('python-version: "%s"' % minor, workflow.split('windows-installer:')[1])
 
+    def test_bundled_libraries_are_pinned(self):
+        def names(text):
+            return {re.split(r'[^a-z0-9-]', line.strip().lower())[0] for line in text.splitlines()
+                    if re.match(r'[a-z0-9]', line.strip().lower())}
+
+        with open(os.path.join(ROOT, 'installer', 'windows', 'requirements.in')) as f:
+            wanted = names(f.read())
+        with open(os.path.join(ROOT, 'requirements.txt')) as f:
+            self.assertEqual(set(), names(f.read()) - wanted)
+        self.assertLessEqual({'psycopg2-binary', 'paramiko'}, wanted)
+        with open(build_installer.REQUIREMENTS) as f:
+            pinned = re.findall(r'^([a-z0-9-]+)==\S+ \\\n    --hash=sha256:', f.read(), re.MULTILINE)
+        self.assertEqual(set(), wanted - set(pinned))
+
+    def test_actions_are_pinned(self):
+        folder = os.path.join(ROOT, '.github', 'workflows')
+        for name in os.listdir(folder):
+            with open(os.path.join(folder, name)) as f:
+                for action in re.findall(r'uses: *(.*)', f.read()):
+                    self.assertRegex(action, r'^[\w./-]+@[0-9a-f]{40}  # v\d+\.\d+\.\d+$', name)
+
     def write_wheel(self, folder, name, init):
         with zipfile.ZipFile(os.path.join(folder, name), 'w') as z:
             z.writestr('b3/__init__.py', init)
