@@ -37,6 +37,7 @@ import hashlib
 from b3 import functions
 from b3.functions import prefixText
 from b3.parser import Parser
+from b3.parsers.identity import find_by_name
 from ftplib import FTP
 
 __author__ = 'Courgette, xlr8or, Freelander, 82ndab-Bravo17'
@@ -175,8 +176,6 @@ class Ro2Parser(Parser):
         if web_auth:
             self.bot('Authenticated on web server')
 
-        self.working = True
-
         while self.working:
             # While we are working, connect to the RO2 server
             self._paused=False
@@ -192,12 +191,13 @@ class Ro2Parser(Parser):
                     counter +=1
 
                 if not len(self._write_queue):
-                    self.readwriteajax()
+                    answered = self.readwriteajax()
                 else:
                     self.debug('Go to ajax')
                     message = self._write_queue.pop(0)
                     self.debug(self._write_queue)
-                    self.readwriteajax(message)
+                    answered = self.readwriteajax(message)
+                self.runTick(reading=answered)
 
                 while len(self._read_queue):
                     chat_data = self._read_queue.pop(0)
@@ -207,8 +207,10 @@ class Ro2Parser(Parser):
                 
         self.bot('Stop listening...')
 
-        if self.exiting.acquire(1) and self.exitcode:
-            sys.exit(self.exitcode)
+        with self.exiting:
+            self.stopHealth(self.exitcode)
+            if self.exitcode:
+                sys.exit(self.exitcode)
     
     ####################################################################################################################
     #                                                                                                                  #
@@ -263,14 +265,22 @@ class Ro2Parser(Parser):
         if 'teamnotice' in data:
             team = True
 
-        client = self.clients.getByName(name)
-        if client is None:
-            self.retrievePlayerList()
+        # The chat only gives a name, and the player list is up to 30 seconds old: refresh it before trusting the name of
+        # somebody who types a command, a player who just joined may have the same one.
+        admin_plugin = self.getPlugin('admin')
+        prefixes = [getattr(admin_plugin, x, None) for x in ('cmdPrefix', 'cmdPrefixLoud', 'cmdPrefixBig')]
+        is_command = text[:1] in ('!', '@', '&') or text[:1] in [x for x in prefixes if x]
+        if is_command and not self.retrievePlayerList():
+            self.warning('ignoring a command: could not check who typed it')
+            return 'unable to auth client'
+        client = find_by_name(self, name)
+        if client is None and not is_command:
             self.debug("Trying to auth client")
-            client = self.clients.getByName(name)
-            if client is None:
-                self.debug("Unable to auth client")
-                return 'unable to auth client'
+            self.retrievePlayerList()
+            client = find_by_name(self, name)
+        if client is None:
+            self.debug("Unable to auth client")
+            return 'unable to auth client'
 
         if team:
             return self.getEvent('EVT_CLIENT_TEAM_SAY', text, client, client.team)
@@ -326,9 +336,13 @@ class Ro2Parser(Parser):
             request_console = urllib.request.Request(data_url, self._encode_post_data(data), self.headers)
             console_read = self.opener.open(request_console)
             console_data = self._read_response(console_read)
+            if self.health:
+                self.health.record_rcon(reply='ok')
             return console_data
-        except Exception:
+        except Exception as err:
             self.debug('Failed to open URL')
+            if self.health:
+                self.health.record_rcon(error=err)
             self.webconnect()
             return 
 
@@ -346,7 +360,7 @@ class Ro2Parser(Parser):
         findpage_attempt = 0
         self._paused = True
         response = ""
-        while findpage_attempt < 11:
+        while self.working and findpage_attempt < 11:
             try:
                 request = urllib.request.Request(login_url, None, headers)
                 page = urllib.request.urlopen(request)
@@ -356,7 +370,9 @@ class Ro2Parser(Parser):
                 findpage_attempt += 1
                 if findpage_attempt > 10:
                     self.debug('Failed to find web page - wait 10 seconds')
-                    time.sleep(10)
+                    for _ in range(10):
+                        if self.working:
+                            time.sleep(1)
                     findpage_attempt = 1
                 else:
                     time.sleep(1)
@@ -377,7 +393,7 @@ class Ro2Parser(Parser):
         self.headers['Referer'] = referer
         
         login_attempt = 1
-        while login_attempt < 11:
+        while self.working and login_attempt < 11:
             try:
                 self.debug('Login attempt %s' % login_attempt)
                 request_console = urllib.request.Request(login_url, self._encode_post_data(data), self.headers)
@@ -394,7 +410,7 @@ class Ro2Parser(Parser):
 
     def readwriteajax(self, message = None):
         """
-        Read and Write to the Ajax interface.
+        Read and Write to the Ajax interface. Return False when the server did not answer.
         """
         if message:
             message_text = self.addplus(message)
@@ -425,9 +441,8 @@ class Ro2Parser(Parser):
         referer = '/current/chat'
         chat_data = self.readwriteweb(data, referer, chatdata_url)
         if chat_data:
-            if len(chat_data) > 0:
-                self.decode_chat_data(chat_data)
-        return
+            self.decode_chat_data(chat_data)
+        return chat_data is not None
 
     def addplus(self, message):
         """
@@ -600,13 +615,16 @@ class Ro2Parser(Parser):
 
     def retrievePlayerList(self):
         """
-        Retrieve list of players on the server.
+        Retrieve list of players on the server. Return False when the server could not be asked.
         """
         if self._paused:
-            return
+            return False
         client_list = self.getServerPlayerList()
+        if client_list is None:
+            return False
         self.findNewPlayers(client_list)
         self.syncDeletions(client_list)
+        return True
 
     def retrieveBanlist(self):
         """
@@ -732,6 +750,8 @@ class Ro2Parser(Parser):
         referer = '/current'
         data = None
         playerlist_data = self.readwriteweb(data, referer, playerlist_url)
+        if playerlist_data is None:
+            return None
         if playerlist_data.find('<em>There are no players</em>') != -1:
             self.debug('no players on server')
             clients = {}
@@ -1066,7 +1086,7 @@ class Ro2Parser(Parser):
         for c in clients:
             try:
                 pings[c.name] = int(c.ping)
-            except AttributeError:
+            except (AttributeError, TypeError, ValueError):
                 pass
         return pings
         
