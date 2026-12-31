@@ -264,10 +264,14 @@ class AbstractParser(b3.parser.Parser):
     def sayqueuelistenerworker(self):
         while self.working:
             message = self.sayqueue.get()
-            message = self.stripColors(prefixText([self.msgPrefix], message)).strip()
-            for line in self.getWrap(message):
-                self.write(self.getCommand('say', message=line))
-                time.sleep(self._message_delay)
+            try:
+                message = self.stripColors(prefixText([self.msgPrefix], message)).strip()
+                for line in self.getWrap(message):
+                    self.write(self.getCommand('say', message=line))
+                    time.sleep(self._message_delay)
+            except Exception as err:
+                # a message refused by the game server must not stop the next ones
+                self.error('could not say %r: %s', message, err)
 
     def joinPlayers(self):
         self.info('Joining players...')
