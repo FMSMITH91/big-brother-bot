@@ -26,14 +26,24 @@ __author__ = 'ThorN'
 __version__ = '1.6.1'
 
 import b3
+import base64
+import io
 import os
+import re
 import time
+import urllib.parse
+import urllib.request
 import feedparser
 import b3.plugin
 import b3.cron
 
 from b3 import B3_RSS
 from configparser import NoOptionError
+
+
+FEED_TIMEOUT = 10                 # seconds: B3 runs no other scheduled task while downloading the feed
+MAX_FEED_SIZE = 2 * 1024 * 1024   # max size (in bytes) of the news feed
+MAX_FEED_TITLE_LENGTH = 200       # max length of a news item displayed in game
 
 
 class MessageLoop(object):
@@ -183,7 +193,7 @@ class AdvPlugin(b3.plugin.Plugin):
             if self._feed.strip() == '':
                 self._feed = None
             else:
-                f = feedparser.parse(self._feed)
+                f = self._parse_feed(self._feed)
                 if not f or f['bozo'] == 1:
                     self.warning('error reading feed at %s' % self._feed)
                     self.debug(f.get('bozo_exception'))
@@ -269,8 +279,9 @@ class AdvPlugin(b3.plugin.Plugin):
                     ad = None
             elif ad == "@time":
                 ad = "^2Time: ^3" + self.console.formatTime(time.time())
-            elif ad[:5] == "@feed" and self._feed:
-                ad = self.get_feed(ad)
+            elif ad[:5] == "@feed":
+                # no feed (none configured, or disabled after an error): move on to the next ad too
+                ad = self.get_feed(ad) if self._feed else None
                 if not ad or ad == self._feedpre:
                     # we didn't get an item from the feedreader, move on to the next ad
                     self._replay += 1
@@ -324,6 +335,52 @@ class AdvPlugin(b3.plugin.Plugin):
                 self.console.say(ad)
             self._replay = 0
 
+    def _parse_feed(self, url):
+        """
+        Download and parse the news feed.
+        :param url: The feed URL (or the path of a local file)
+        :return: The feedparser result. Like feedparser does, download errors are reported with 'bozo'
+        """
+        if url.startswith('feed:'):
+            url = url[5:] if url.startswith('feed:http') else 'http:' + url[5:]
+        if not re.match(r'^https?://', url, re.IGNORECASE):
+            return feedparser.parse(url)
+        try:
+            # feedparser downloads without timeout nor size limit
+            content, content_type = self._download_feed(url)
+        except Exception as e:
+            return {'bozo': 1, 'bozo_exception': e, 'entries': []}
+        return feedparser.parse(io.BytesIO(content), response_headers={'content-type': content_type})
+
+    @staticmethod
+    def _download_feed(url):
+        """
+        Download the news feed.
+        :param url: The feed URL
+        :return: The content (bytes) and its content type
+        :raise Exception: If the feed can't be downloaded, is too big or too slow
+        """
+        headers = {'User-Agent': 'B3 Adv plugin/%s' % __version__}
+        parts = urllib.parse.urlsplit(url)
+        if parts.username:
+            credentials = '%s:%s' % (parts.username, parts.password or '')
+            url = urllib.parse.urlunsplit(parts._replace(netloc=parts.netloc.rpartition('@')[2]))
+            headers['Authorization'] = 'Basic ' + base64.b64encode(credentials.encode('utf-8')).decode('ascii')
+        deadline = time.monotonic() + FEED_TIMEOUT
+        content = b''
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=FEED_TIMEOUT) as response:
+            while True:
+                # read1: at most one read on the socket, so the deadline is checked even if the server is slow
+                block = response.read1(65536)
+                if not block:
+                    break
+                content += block
+                if len(content) > MAX_FEED_SIZE:
+                    raise ValueError('feed bigger than %s bytes' % MAX_FEED_SIZE)
+                if time.monotonic() > deadline:
+                    raise ValueError('feed not received within %s seconds' % FEED_TIMEOUT)
+            return content, response.headers.get('Content-Type') or 'application/xml'
+
     def get_feed(self, ad):
         """
         Get a feed item to display.
@@ -343,12 +400,14 @@ class AdvPlugin(b3.plugin.Plugin):
             i = self._feeditemnr
 
         try:
-            f = feedparser.parse(self._feed)
+            f = self._parse_feed(self._feed)
         except Exception:
             self.debug('not able to retrieve feed')
             return None
         try:
-            _item = f['entries'][i]['title']
+            # remote text displayed in game: no control characters and a sane length
+            _item = re.sub(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]+', ' ', f['entries'][i]['title']).strip()
+            _item = _item[:MAX_FEED_TITLE_LENGTH]
             self._feeditemnr += 1
             return self._feedpre + _item
         except Exception:

@@ -45,7 +45,8 @@ class PublistPlugin(b3.plugin.Plugin):
 
     requiresConfigFile = False
 
-    _cronTab = None
+    _cronTab = None            # daily heartbeat
+    _initialCronTab = None     # one time heartbeat sent after startup
     _url = 'https://www.bigbrotherbot.net/master/serverping.php'
     _secondUrl = None
     _heartbeat_sent = False
@@ -103,8 +104,8 @@ class PublistPlugin(b3.plugin.Plugin):
             _im -= 60
 
         self.info('initial heartbeat will be sent to B3 master server at %s minutes' % (str(_im).zfill(2)))
-        self._cronTab = b3.cron.OneTimeCronTab(self.update, 0, _im, '*', '*', '*', '*')
-        self.console.cron + self._cronTab
+        self._initialCronTab = b3.cron.OneTimeCronTab(self.initialUpdate, 0, _im, '*', '*', '*', '*')
+        self.console.cron.add(self._initialCronTab)
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -127,12 +128,22 @@ class PublistPlugin(b3.plugin.Plugin):
 
     def removeCrontab(self):
         """
-        Removes the current crontab.
+        Removes the crontabs: no heartbeat will be sent anymore.
         """
-        try:
-            self.console.cron - self._cronTab
-        except KeyError: 
-            pass
+        for crontab in (self._cronTab, self._initialCronTab):
+            if crontab:
+                self.console.cron.cancel(id(crontab))
+        self._cronTab = self._initialCronTab = None
+
+    def initialUpdate(self):
+        """
+        Send the first heartbeat.
+        """
+        # done with this crontab: remove it now, so removeCrontab() cannot remove it while the scheduler does the same
+        if self._initialCronTab:
+            self.console.cron.cancel(id(self._initialCronTab))
+            self._initialCronTab = None
+        self.update()
 
     def shutdown(self):
         """

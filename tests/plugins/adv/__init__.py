@@ -113,7 +113,7 @@ class AdvTestCase(B3TestCase):
         self.log.info("============================= Adv plugin: loading config ============================")
         # onLoadConfig() validates the news feed by downloading it; keep the tests offline (the default
         # bigbrotherbot.net feed no longer exists) by faking a well-formed feed
-        with patch('feedparser.parse', return_value={'bozo': 0, 'entries': []}):
+        with patch.object(AdvPlugin, '_parse_feed', return_value={'bozo': 0, 'entries': []}):
             self.p.onLoadConfig()
         self.log.info("============================= Adv plugin: starting  =================================")
         self.p.onStartup()

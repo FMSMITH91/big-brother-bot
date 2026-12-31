@@ -257,13 +257,15 @@ class SftpytailPlugin(b3.plugin.Plugin):
                     rfile.seek(self._remoteFileOffset)
                     self.debug('reading remote game log file from offset %s' % self._remoteFileOffset)
                     handle_download(rfile.read())
+                    # unpause first: unpause() moves to the end of the local file, so B3 would never parse
+                    # what has been written before (the lines logged while the connection was lost)
+                    if self.console._paused:
+                        self.console.unpause()
+                        self.debug('Unpausing')
                     if self.buffer:
                         self.file.write(self.buffer)
                         self.buffer = None
                         self.file.flush()
-                    if self.console._paused:
-                        self.console.unpause()
-                        self.debug('Unpausing')
             except (paramiko.SSHException, EOFError, OSError) as err:
                 # OSError (IOError, socket errors): remote file briefly missing (log rotation), dropped socket, ...
                 if isinstance(err, UnknownHostKeyError):

@@ -21,6 +21,7 @@ from unittest.mock import Mock
 from mockito import when
 from b3.config import CfgConfigParser
 from b3.plugins.geowelcome import GeowelcomePlugin
+from b3.plugins.welcome import F_CUSTOM_GREETING
 from tests import B3TestCase, logging_disabled
 
 
@@ -53,3 +54,24 @@ class Test_geowelcome_and_welcome_plugin(B3TestCase):
         self.p.onStartup()
         self.p.enable()
         self.welcome.disable.assert_called_once_with()
+
+
+class Test_greeting(B3TestCase):
+
+    def test_every_greeting_variable(self):
+        # GIVEN a greeting using all the variables !greeting accepts, and a padding directive
+        conf = CfgConfigParser()
+        conf.loadFromString("[settings]\nshow_user_greeting: yes\n[messages]\ngreeting: $name joined: $greeting\n")
+        with logging_disabled():
+            p = GeowelcomePlugin(self.console, conf)
+            p.onLoadConfig()
+        p._welcomeFlags = F_CUSTOM_GREETING
+        joe = Mock(connected=True, lastVisit=0, connections=20, exactName='Joe', id=1, maskedLevel=2,
+                   maskedGroup=Mock(level=2), location=Mock(country='France'))
+        joe.maskedGroup.name = 'Regular'
+        joe.greeting = p.prepare_greeting('$name $maxLevel $group $connections 100%') + ' %(name)50s'
+        self.console.say = Mock()
+        # WHEN
+        p.geowelcome(joe)
+        # THEN
+        self.console.say.assert_called_once_with('Joe joined: Joe 2 Regular 20 100% %(name)50s')

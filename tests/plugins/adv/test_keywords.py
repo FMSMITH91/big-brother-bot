@@ -22,8 +22,11 @@
 #                                                                     #
 # ################################################################### #
 
+import http.server
 import io
-import feedparser
+import threading
+
+import b3.plugins.adv as adv_module
 
 from b3.fake import FakeClient
 from unittest.mock import patch, call, Mock
@@ -84,8 +87,7 @@ class Test_keywords(AdvTestCase):
         self.p._feed = "http://some.feed/rss"
 
         when(self.p._msg).getnext().thenReturn("@feed")
-        # feedparser >= 6 moved _open_resource to feedparser.api and expects it to return bytes
-        with patch.object(feedparser.api, '_open_resource', return_value=RSS_FEED_CONTENT.encode('utf-8')):
+        with patch.object(self.p, '_download_feed', return_value=(RSS_FEED_CONTENT.encode('utf-8'), 'application/rss+xml')):
             with patch.object(self.console, "say") as say_mock:
                 self.p.adv()
                 say_mock.assert_has_calls([call('News: f00 bar item title')])
@@ -97,7 +99,7 @@ class Test_keywords(AdvTestCase):
         content = RSS_FEED_CONTENT.replace(RSS_FEED_CONTENT[RSS_FEED_CONTENT.index('<item>'):
                                                             RSS_FEED_CONTENT.index('</item>') + 7], items)
         when(self.p._msg).getnext().thenReturn("@feed 2")
-        with patch.object(feedparser.api, '_open_resource', return_value=content.encode('utf-8')):
+        with patch.object(self.p, '_download_feed', return_value=(content.encode('utf-8'), 'application/rss+xml')):
             with patch.object(self.console, "say") as say_mock:
                 # WHEN
                 self.p.adv()
@@ -107,6 +109,87 @@ class Test_keywords(AdvTestCase):
 
     def test_feed_invalid_item_number(self):
         self.p._feed = "http://some.feed/rss"
-        with patch('feedparser.parse', return_value={'bozo': 0, 'entries': []}) as parse_mock:
+        with patch.object(self.p, '_parse_feed', return_value={'bozo': 0, 'entries': []}) as parse_mock:
             self.assertIsNone(self.p.get_feed("@feed foo"))
         self.assertFalse(parse_mock.called)
+
+    def test_feed_disabled(self):
+        # GIVEN the feed has been disabled by an error
+        self.p._feed = None
+        self.p._msg.items = ["@feed", "@feed 1", "hello"]
+        with patch.object(self.console, "say") as say_mock:
+            # WHEN
+            self.p.adv()
+        # THEN the next ad is displayed, not the keyword
+        say_mock.assert_called_once_with('hello')
+
+    def test_only_feed_ads_and_feed_disabled(self):
+        self.p._feed = None
+        self.p._msg.items = ["@feed"]
+        with patch.object(self.console, "say") as say_mock:
+            self.p.adv()
+            self.p.adv()
+        self.assertFalse(say_mock.called)
+
+    def test_feed_title_is_sanitized(self):
+        self.p._feed = "http://some.feed/rss"
+        content = RSS_FEED_CONTENT.replace('f00 bar item title', 'f00\nbar\u0090\u2028x' + 'y' * 1000)
+        with patch.object(self.p, '_download_feed', return_value=(content.encode('utf-8'), 'application/rss+xml')):
+            item = self.p.get_feed("@feed 0")
+        self.assertRegex(item, r'^News: f00 bar xy+$')
+        self.assertNotRegex(item, r'[\x00-\x1f\x7f-\x9f\u2028]')
+        self.assertEqual(len('News: ') + 200, len(item))
+
+
+class _Handler(http.server.BaseHTTPRequestHandler):
+
+    def do_GET(self):
+        self.server.authorization = self.headers.get('Authorization')
+        if self.server.stalled:
+            self.server.release.wait(20)
+            return
+        self.send_response(200)
+        self.send_header('Content-Type', 'application/rss+xml')
+        self.end_headers()
+        self.wfile.write(RSS_FEED_CONTENT.encode('utf-8'))
+
+    def log_message(self, *args):
+        pass
+
+
+class Test_feed_download(AdvTestCase):
+
+    def setUp(self):
+        AdvTestCase.setUp(self)
+        self.init_plugin()
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), _Handler)
+        self.server.daemon_threads = True
+        self.server.stalled = False
+        self.server.release = threading.Event()
+        self.addCleanup(self.server.server_close)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.shutdown)
+        self.addCleanup(self.server.release.set)
+        self.p._feed = 'http://127.0.0.1:%s/rss' % self.server.server_address[1]
+
+    def test_download(self):
+        self.assertEqual('News: f00 bar item title', self.p.get_feed('@feed 0'))
+
+    def test_credentials(self):
+        self.p._feed = self.p._feed.replace('http://', 'http://joe:pass@')
+        self.assertEqual('News: f00 bar item title', self.p.get_feed('@feed 0'))
+        self.assertEqual('Basic am9lOnBhc3M=', self.server.authorization)
+
+    def test_stalled_server(self):
+        # the feed is read by the cron thread: a server which never answers must not stop all the scheduled tasks
+        self.server.stalled = True
+        result = []
+        with patch.object(adv_module, 'FEED_TIMEOUT', .2, create=True):
+            thread = threading.Thread(target=lambda: result.append(self.p.get_feed('@feed 0')), daemon=True)
+            thread.start()
+            thread.join(3)
+        self.assertEqual([None], result)
+
+    def test_too_big(self):
+        with patch.object(adv_module, 'MAX_FEED_SIZE', 100, create=True):
+            self.assertIsNone(self.p.get_feed('@feed 0'))
