@@ -26,7 +26,6 @@
 import b3
 import b3.cron
 import b3.events
-import asyncore
 import ftplib
 import os
 from . import protocol
@@ -186,10 +185,12 @@ class HomefrontParser(Parser):
         while self.working:
             # While we are working, connect
             # to the Homefront server
+            self.runTick(reading=bool(not self._paused and self._serverConnection and self._serverConnection.authed))
             if self._paused:
                 if self._pauseNotice is False:
                     self.bot('PAUSED - not parsing any lines: B3 will be out of sync')
                     self._pauseNotice = True
+                time.sleep(.5)
             else:
                 if self._serverConnection is None:
                     self.bot('Connecting to Homefront server ...')
@@ -206,20 +207,17 @@ class HomefrontParser(Parser):
                     # setup Rcon
                     self.output.set_homefront_client(self._serverConnection)
 
-                self._nbConsecutiveConnFailure = 0
-
-                while self.working and not self._paused \
-                and (self._serverConnection.connected or not self._serverConnection.authed):
-                    #self.verbose2("\t%s" % (time.time() - self._serverConnection.last_pong_time))
-                    if time.time() - self._serverConnection.last_pong_time > 6 \
-                    and self._serverConnection.last_ping_time < self._serverConnection.last_pong_time:
-                        self._serverConnection.ping()
-                    asyncore.loop(timeout=3, use_poll=True, count=1)
+                if time.time() - self._serverConnection.last_pong_time > 6 \
+                        and self._serverConnection.last_ping_time < self._serverConnection.last_pong_time:
+                    self._serverConnection.ping()
+                self._serverConnection.poll(timeout=3)
 
         self.bot('Stop listening...')
 
         with self.exiting:
-            self._serverConnection.close()
+            self.stopHealth(self.exitcode)
+            if self._serverConnection:
+                self._serverConnection.close()
             if self.exitcode:
                 sys.exit(self.exitcode)
 
@@ -613,7 +611,7 @@ class HomefrontParser(Parser):
     
     def onServerBan_added(self, data):
         # [string: Name] [int: SteamID]
-        match = re.search(r"^(?P<data>(?P<name>[^ ]+)\s+(?P<uid>[0-9]+))$", data)
+        match = re.search(r"^(?P<data>(?P<name>.+)\s+(?P<uid>[0-9]+))$", data)
         if not match:
             self.error('onServerBan_added failed match')
             return
@@ -630,7 +628,7 @@ class HomefrontParser(Parser):
     def onServerPlayer(self, data):
         # [string: Uid] [int: Team] [string: Clan] [string: Name] [int: Kills] [int: Deaths]
         # example: 71897609803318218\n1\nB3bot\nFreelander\n0\n0
-        match = re.search(r"^(?P<data>(?P<uid>[0-9]+)\n(?P<team>[0-9])\n(?P<clan>.*)\n(?P<name>[^ ]+)\n(?P<kills>[0-9]+)\n(?P<deaths>[0-9]+))$", data)
+        match = re.search(r"^(?P<data>(?P<uid>[0-9]+)\n(?P<team>[0-9])\n(?P<clan>.*)\n(?P<name>.+)\n(?P<kills>[0-9]+)\n(?P<deaths>[0-9]+))$", data)
         if not match:
             self.error("onServerPlayer failed match")
             return
@@ -659,7 +657,7 @@ class HomefrontParser(Parser):
 
     def onServerBan_item(self, data):
         # [string: Name] [string: Uid]
-        match = re.match(r"^(?P<data>(?P<name>[^ ]+) (?P<uid>[0-9]+))$", data)
+        match = re.match(r"^(?P<data>(?P<name>.+) (?P<uid>[0-9]+))$", data)
         if not match:
             self.error('onServerBan_item failed match')
             return
@@ -1028,7 +1026,7 @@ class HomefrontParser(Parser):
         for c in clients:
             try:
                 pings[c.name] = int(c.ping)
-            except AttributeError:
+            except (AttributeError, TypeError, ValueError):
                 pass
         return pings
 

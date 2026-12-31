@@ -127,8 +127,30 @@ class Test_HomefrontParser(unittest.TestCase):
         self.assertEqual('EXP_Frag', getEvent_args[1][1])
         self.assertEqual(self.courgette, getEvent_args[2])
         self.assertEqual(self.courgette, getEvent_args[3])
-        
-        
+
+
+class Test_names_with_spaces(unittest.TestCase):
+
+    def setUp(self):
+        self.parser = Mock(spec=HomefrontParser)
+        self.parser.clients = Mock()
+        self.parser.clients.getByGUID.return_value = None
+        self.parser._server_banlist = {}
+
+    def test_player(self):
+        HomefrontParser.onServerPlayer(self.parser, '71897609803318218\n1\nB3 bot\nJohn Doe\n4\n0')
+        client = self.parser.clients.newClient.return_value
+        self.assertEqual(('John Doe', 'B3 bot', '4'), (client.name, client.clan, client.kills))
+        self.assertEqual('John Doe', self.parser.clients.newClient.call_args[0][0])
+
+    def test_ban_item(self):
+        HomefrontParser.onServerBan_item(self.parser, 'John Doe 71897609803318218')
+        self.assertEqual({'71897609803318218': 'John Doe'}, self.parser._server_banlist)
+
+    def test_ban_added(self):
+        HomefrontParser.onServerBan_added(self.parser, 'John Doe 71897609803318218')
+        self.assertEqual('71897609803318218', self.parser.storage.getClient.call_args[0][0].guid)
+
 
 if __name__ == '__main__':
     unittest.main()
