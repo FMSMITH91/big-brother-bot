@@ -44,7 +44,6 @@ from b3.parsers.frostbite2.protocol import CommandError
 from b3.parsers.frostbite2.protocol import CommandFailedError
 from b3.parsers.frostbite2.util import MapListBlock
 from b3.parsers.frostbite2.util import PlayerInfoBlock
-from b3.parsers.bf3 import GAME_MODES_NAMES
 from b3.parsers.bf3 import GUNMASTER_WEAPONS_PRESET_BY_INDEX
 from functools import reduce
 
@@ -1442,14 +1441,13 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
             self.debug('Gametype Config: %s' % self._next_gametype)
         else:
             #get next map and gametype
-            next_map_gametype = self.console.getNextMap()
-            p = next_map_gametype.split('(')
-            next_mapName = p[0].strip()
-            next_mapName = self.console.getHardName(next_mapName)
-
-            game_modes_names_inverse = dict((GAME_MODES_NAMES[k], k) for k in GAME_MODES_NAMES)
-            next_gameType = p[1][:-1].strip()
-            next_gameType = game_modes_names_inverse[next_gameType]
+            maps = self.console.getFullMapRotationList()
+            if len(maps):
+                map_indices = self.console.write(('mapList.getMapIndices',))
+                next_map = maps[int(map_indices[1])]
+                next_mapName, next_gameType = next_map['name'], next_map['gamemode']
+            else:
+                next_mapName, next_gameType = self.console.game.mapName, self.console.game.gameType
 
             self._next_typeandmap = 'b3_%s_%s' % (next_gameType.lower(), next_mapName.lower())
             self.debug('Type and Map Config for Next Map: %s' % self._next_typeandmap)
