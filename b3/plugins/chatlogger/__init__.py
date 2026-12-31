@@ -130,6 +130,8 @@ class ChatloggerPlugin(Plugin):
             self.loadConfig_database()
         if self._save2file:
             self.loadConfig_file()
+        if not self._save2file:
+            self.close_fileLogger()
 
     def loadConfig_file(self):
         """
@@ -164,6 +166,7 @@ class ChatloggerPlugin(Plugin):
         """
         try:
             self._filelogger = logging.getLogger('chatlogfile')
+            self.close_fileLogger()
             handler = TimedRotatingFileHandler(self._file_name, when=self._file_rotation_rate, encoding="UTF-8")
             handler.setFormatter(logging.Formatter('%(asctime)s\t%(message)s', '%y-%m-%d %H:%M:%S'))
             self._filelogger.addHandler(handler)
@@ -171,6 +174,16 @@ class ChatloggerPlugin(Plugin):
         except Exception as e:
             self._save2file = False
             self.error("cannot setup file chat logger: disabling logging to file (%s)" % e, exc_info=e)
+
+    @staticmethod
+    def close_fileLogger():
+        """
+        Close the chat log file (the configuration may be loaded several times).
+        """
+        filelogger = logging.getLogger('chatlogfile')
+        for handler in list(filelogger.handlers):
+            filelogger.removeHandler(handler)
+            handler.close()
 
     def loadConfig_database(self):
         """
