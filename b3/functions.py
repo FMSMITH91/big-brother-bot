@@ -71,7 +71,7 @@ def hide_url_password(url):
     :param url: The URL to sanitize
     """
     # the same reading of the URL as splitDSN(): a password may hold characters such as # / ? @
-    return re.sub(r'^([a-z][a-z0-9+.-]*://[^:/]*:)' + _DSN_PASSWORD + '@', r'\1******@', url, flags=re.IGNORECASE)
+    return re.sub(r'^([a-z][a-z0-9+.-]*://[^:/]*:)' + _DSN_USERINFO_END + '@', r'\1******@', url, flags=re.IGNORECASE)
 
 
 def own_class_containers(obj):
@@ -132,7 +132,7 @@ def main_is_frozen():
 
 
 # a password ends at the last @ before the path: it may contain @, and / as long as no @ comes before it
-_DSN_PASSWORD = r'[^@]*(?:@[^/@]*)*'
+_DSN_USERINFO_END = r'[^@]*(?:@[^/@]*)*'
 
 
 def splitDSN(url):
@@ -144,7 +144,7 @@ def splitDSN(url):
     m = re.match(r'^(?:(?P<protocol>[a-z]+)://)?'
                  r'(?:(?P<user>[^:]+)'
                  r'(?::'
-                 r'(?P<password>' + _DSN_PASSWORD + r'))?@)?'
+                 r'(?P<password>' + _DSN_USERINFO_END + r'))?@)?'
                  r'(?P<host>[^/:]+)?(?::'
                  r'(?P<port>\d+))?'
                  r'(?P<path>.*)', url)

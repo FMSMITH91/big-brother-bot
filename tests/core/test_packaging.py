@@ -198,7 +198,7 @@ class Test_b3_sh(unittest.TestCase):
         path = os.path.join(self.root, name)
         with open(path, 'w') as f:
             f.write(content)
-        os.chmod(path, 0o755)
+        os.chmod(path, 0o700)
 
     def b3_sh(self, command, prefix=(), **variables):
         env = dict(os.environ, HOME=self.root, B3_PYTHON=sys.executable, B3_DEV='1' if os.getuid() == 0 else '0',

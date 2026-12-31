@@ -165,7 +165,7 @@ function b3_is_running() {
     local PROCESS="${B3_DIR}/${B3_RUN}"
     local NUMPROC=$(ps ax | grep ${SCREEN} | grep ${PROCESS} | grep ${CONFIG} | grep -v grep | wc -l)
 
-    if [ ${NUMPROC} -ge 2 ]; then
+    if [[ ${NUMPROC} -ge 2 ]]; then
         # both screen and process running => B3 running (auto-restart mode has a third process, the B3 it restarts,
         # which is missing for some seconds between a crash and the restart)
         return 0
@@ -428,7 +428,7 @@ SCRIPT_DIR="$(cd -P -- "$(dirname -- "${0}")" && pwd -P)"
 B3_DIR="$(dirname ${SCRIPT_DIR})"
 
 # check that the script is not executed by super user to avoid permission problems
-if [ "${DEVELOPER}" -eq 0 ]; then # allow developers to use root to start b3
+if [[ "${DEVELOPER}" -eq 0 ]]; then # allow developers to use root to start b3
     if [ ${UID} -eq 0 ]; then
       p_out "^1ERROR^0: do not execute B3 as super user [root]"
       exit 1
