@@ -858,8 +858,8 @@ class AbstractParser(b3.parser.Parser):
         :param silent: Whether or not to announce this ban
         """
         self.debug('BAN : client: %s, reason: %s', client, reason)
-        if isinstance(client, b3.clients.Client):
-            self.write(self.getCommand('ban', guid=client.guid, reason=reason[:80]))
+        if isinstance(client, str):
+            self.write(self.getCommand('ban', guid=client, reason=reason[:80]))
             return
 
         if admin:
@@ -872,19 +872,10 @@ class AbstractParser(b3.parser.Parser):
         fullreason = self.stripColors(fullreason)
         reason = self.stripColors(reason)
 
-        if client.cid is None:
-            # ban by ip, this happens when we !permban @xx a player that is not connected
-            self.debug('EFFECTIVE BAN : %s',self.getCommand('banByIp', ip=client.ip, reason=reason[:80]))
-            self.write(self.getCommand('banByIp', ip=client.ip, reason=reason[:80]))
-            if admin:
-                admin.message('Banned: %s (@%s). '
-                              'His last ip (%s) has been added to banlist' % (client.exactName, client.id, client.ip))
-        else:
-            # ban by cid
-            self.debug('EFFECTIVE BAN : %s',self.getCommand('ban', guid=client.guid, reason=reason[:80]))
-            self.write(self.getCommand('ban', cid=client.cid, reason=reason[:80]))
-            if admin:
-                admin.message('Banned: %s (@%s) has been added to banlist' % (client.exactName, client.id))
+        # ban by guid, whether the player is connected or not (!permban @xx)
+        self.write(self.getCommand('ban', guid=client.guid, reason=reason[:80]))
+        if admin:
+            admin.message('Banned: %s (@%s) has been added to banlist' % (client.exactName, client.id))
 
         if self.PunkBuster:
             self.PunkBuster.banGUID(client, reason)
