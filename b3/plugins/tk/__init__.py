@@ -224,7 +224,7 @@ class TkPlugin(b3.plugin.Plugin):
                          'using default: %s' % ','.join(map(str, list(self._levels.keys()))))
         except ValueError as e:
             self.error('could not load levels from config value: %s' % e)
-            self.debug('using default levels' % ','.join(map(str, list(self._levels.keys()))))
+            self.debug('using default levels: %s' % ','.join(map(str, list(self._levels.keys()))))
 
         self._maxLevel = max(self._levels.keys())
         self.debug('teamkill max level is %s', self._maxLevel)
@@ -351,7 +351,11 @@ class TkPlugin(b3.plugin.Plugin):
         """
         Handle intercepted events
         """
-        if self.console.game.gameType in self._ffa:
+        if event.type == self.console.getEventID('EVT_CLIENT_DISCONNECT'):
+            # whatever the game type is: the slot number is going to be reused
+            self.clientLeft(event.client, event.data)
+            return
+        elif self.console.game.gameType in self._ffa:
             # game type is deathmatch, ignore
             return
         elif event.type == self.console.getEventID('EVT_CLIENT_DAMAGE_TEAM'):
@@ -361,10 +365,6 @@ class TkPlugin(b3.plugin.Plugin):
         elif event.type == self.console.getEventID('EVT_CLIENT_KILL_TEAM'):
             if event.client.maxLevel <= self._maxLevel:
                 self.clientDamage(event.client, event.target, int(event.data[0]), True)
-
-        elif event.type == self.console.getEventID('EVT_CLIENT_DISCONNECT'):
-            self.forgiveAll(event.data)
-            return
 
         elif (event.type == self.console.getEventID('EVT_GAME_EXIT') and not self._use_round_end) or \
                 (event.type == self.console.getEventID('EVT_GAME_ROUND_END') and self._use_round_end):
@@ -424,12 +424,36 @@ class TkPlugin(b3.plugin.Plugin):
     #                                                                                                                  #
     ####################################################################################################################
 
+    def clientLeft(self, client, cid):
+        """
+        Forget the points of a client who left: they are recorded by slot number on his victims, so the next player on
+        that slot would get them.
+        :param client: The client who left (already removed from the clients list)
+        :param cid: The slot number he was on
+        """
+        if client and client.var(self, 'checkBan').value:
+            # leaving does not cancel the pending ban check
+            tkinfo = self.getClientTkInfo(client)
+            client.setvar(self, 'leftWith', (tkinfo.points, len(tkinfo.attacked)))
+
+        for c in list(self.console.clients.values()):
+            self.getClientTkInfo(c).forgive(cid)
+
     def checkTKBan(self, client):
         """
         Check if we have to tempban a client for teamkilling.
         :param client: The client on who perform the check
         """
         client.setvar(self, 'checkBan', False)
+        left_with = client.var(self, 'leftWith').value
+        if left_with:
+            # he left before the end of the delay: his slot may belong to somebody else by now
+            points, mult = left_with
+            if points >= self._maxPoints:
+                client.cid = None  # ban him as an offline player: never kick whoever is on that slot now
+                client.tempban(self.getMessage('ban'), 'tk', self.getMultipliers(client)[2] * max(mult, 1))
+            return
+
         tkinfo = self.getClientTkInfo(client)
         if tkinfo.points >= self._maxPoints:
             # count the victims before forgiveAll() clears the attacked list
