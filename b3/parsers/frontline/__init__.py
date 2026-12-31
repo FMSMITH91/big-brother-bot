@@ -31,12 +31,12 @@ import re
 import sys
 import time
 
-from b3.clients import Client
 from b3.decorators import GameEventRouter
 from b3.functions import prefixText
 from b3.lib.sourcelib import SourceQuery
 from b3.parser import Parser
 from b3.parsers.identity import find_by_name
+from b3.parsers.identity import stored_client
 from configparser import NoOptionError
 
 __author__ = 'Courgette'
@@ -370,7 +370,7 @@ class FrontlineParser(b3.parser.Parser):
         """
         # we are using storage instead of self.clients because the
         # player might already have been kick
-        client = self.storage.getClient(Client(guid=guid))
+        client = stored_client(self, guid)
         if client:
             self.saybig("%s added to server banlist" % client.name)
         else:
@@ -384,7 +384,7 @@ class FrontlineParser(b3.parser.Parser):
         UnBanned Player: PlayerName="" PlayerID=-1 ProfileID=1561500 Hash=
         """
         # we are using storage instead of self.clients because the player cannot be connected
-        client = self.storage.getClient(Client(guid=guid))
+        client = stored_client(self, guid)
         if client:
             self.saybig("%s removed from server banlist" % client.name)
         else:

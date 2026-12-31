@@ -151,6 +151,22 @@ class Test_names_with_spaces(unittest.TestCase):
         HomefrontParser.onServerBan_added(self.parser, 'John Doe 71897609803318218')
         self.assertEqual('71897609803318218', self.parser.storage.getClient.call_args[0][0].guid)
 
+    def test_banned_player_unknown_to_b3(self):
+        # the storage raises KeyError for an unknown guid: the ban list was not refreshed then
+        self.parser.storage.getClient.side_effect = KeyError
+        self.parser.getCommand.side_effect = lambda cmd, **kwargs: kwargs['message']
+        HomefrontParser.onServerBan_added(self.parser, 'John Doe 71897609803318218')
+        self.parser.error.assert_called_once_with('Cannot find banned client')
+        self.assertEqual(1, self.parser.retrieveBanList.call_count)
+        HomefrontParser.onServerBan_remove(self.parser, '71897609803318218')
+        self.parser.write.assert_called_once_with('71897609803318218 unbanned')
+        self.assertEqual(2, self.parser.retrieveBanList.call_count)
+
+    def test_malformed_ban_line(self):
+        for line in ('', '71897609803318218', 'John Doe', 'John ' * 5000):
+            HomefrontParser.onServerBan_added(self.parser, line)
+        self.assertFalse(self.parser.storage.getClient.called)
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -29,6 +29,18 @@ Names are chosen by players: they may differ from another one by case only, or c
 line is attributed to a player only when he is the only connected one whose exact name fits, else to nobody.
 """
 
+from b3.clients import Client
+
+
+def stored_client(console, guid):
+    """
+    Return the client B3 has in its database for this guid, or None. For players who are not connected (banned...).
+    """
+    try:
+        return console.storage.getClient(Client(guid=guid))
+    except KeyError:
+        return None
+
 
 def has_name(console, client, name):
     """

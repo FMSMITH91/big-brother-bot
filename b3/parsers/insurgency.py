@@ -29,7 +29,6 @@ from b3 import TEAM_UNKNOWN
 from b3 import TEAM_BLUE
 from b3 import TEAM_RED
 from b3 import TEAM_SPEC
-from b3.clients import Client
 from b3.clients import Clients
 from b3.cvar import Cvar
 from b3.decorators import GameEventRouter
@@ -44,6 +43,7 @@ from b3.parsers.source.rcon import Rcon
 from b3.parsers.source.rcon import cvar_command
 from b3.parsers.source.rcon import quote_rcon_arg
 from b3.parsers.source.rcon import sanitize_rcon_arg
+from b3.parsers.identity import stored_client
 
 __author__ = 'Courgette'
 __version__ = '0.17'
@@ -534,13 +534,13 @@ class InsurgencyParser(Parser):
     @ger.gameEvent(r'^Banid: "(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" was banned "for (?P<duration>.+)" by "(?P<admin>.*)"$')
     def on_banid(self, name, cid, guid, team, duration, admin):
         # L 08/28/2012 - 00:03:01: Banid: "courgette<91><STEAM_1:0:1111111><>" was banned "for 1.00 minutes" by "Console"
-        client = self.storage.getClient(Client(guid=guid))
+        client = stored_client(self, guid)
         if client:
             return self.getEvent("EVT_CLIENT_BAN_TEMP", {"duration": duration, "admin": admin, 'reason': None}, client)
 
     @ger.gameEvent(r'^\[basecommands.smx\] ".+?<\d+><(?P<admin_guid>[^<>"]+)><[^<>"]*>" kicked "(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>"(?P<properties>.*)$')
     def on_kicked(self, admin_guid, name, cid, guid, team, properties):
-        client = self.storage.getClient(Client(guid=guid))
+        client = stored_client(self, guid)
         if client:
             p = parseProperties(properties)
             return self.getEvent("EVT_CLIENT_KICK", {'reason': p.get('reason', ''), 'admin': None}, client)

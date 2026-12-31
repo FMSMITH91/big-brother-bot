@@ -36,12 +36,12 @@ import time
 
 from ftplib import FTP
 from b3 import functions
-from b3.clients import Client
 from b3.functions import prefixText
 from b3.lib.sourcelib import SourceQuery
 from b3.parser import Parser
 from b3.parsers.homefront.protocol import MessageType
 from b3.parsers.homefront.protocol import ChannelType
+from b3.parsers.identity import stored_client
 
 
 __author__ = 'Courgette, xlr8or, Freelander, 82ndab-Bravo17'
@@ -601,7 +601,7 @@ class HomefrontParser(Parser):
         """
         # we are using storage instead of self.clients because the player 
         # is obviously not connected when banned
-        client = self.storage.getClient(Client(guid=data))
+        client = stored_client(self, data)
         if client:
             self.write(self.getCommand('saybig',  prefix='', message="%s removed from server banlist" % client.name))
         else:
@@ -611,13 +611,13 @@ class HomefrontParser(Parser):
     
     def onServerBan_added(self, data):
         # [string: Name] [int: SteamID]
-        match = re.search(r"^(?P<data>(?P<name>.+)\s+(?P<uid>[0-9]+))$", data)
-        if not match:
+        name, _, uid = data.strip().rpartition(' ')
+        if not name or not uid.isdigit():
             self.error('onServerBan_added failed match')
             return
         # we are using storage instead of self.clients because the player might already
         # have been kick
-        client = self.storage.getClient(Client(guid=match.group('uid')))
+        client = stored_client(self, uid)
         if client:
             self.write(self.getCommand('saybig',  prefix='', message="%s added to server banlist" % client.name))
         else:
