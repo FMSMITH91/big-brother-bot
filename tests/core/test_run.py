@@ -171,10 +171,11 @@ class Test_exit_codes(unittest.TestCase):
     def test_autorestart_forwards_sigterm(self):
         # the TERM signal of "kill" or "docker stop" reaches the auto-restart process only: B3 kept running without it
         child = """
-import signal, sys, time
+import os, signal, time
 def stop(*a):
-    print('CHILD STOPPED', flush=True)
-    sys.exit(221)
+    # not print(): the signal may arrive while the main code is still inside it
+    os.write(1, b'CHILD STOPPED\\n')
+    os._exit(221)
 signal.signal(signal.SIGTERM, stop)
 print('READY', flush=True)
 time.sleep(15)
