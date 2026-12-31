@@ -247,6 +247,7 @@ class AbstractParser(b3.parser.Parser):
                 self.slotConnected(data.split(' ', 1)[0], match.groupdict().get('cl_guid'))
             elif action == 'clientdisconnect':
                 self.forgetSlotRow(data)
+                self._openSlots = self._openSlots - {data}
                 self._slotChecks.pop(data, None)
                 self._slotNames.pop(data, None)
                 self._slotRetries.pop(data, None)
@@ -256,6 +257,8 @@ class AbstractParser(b3.parser.Parser):
                 self.rememberName(data)
                 if not self.slotVerified(data):
                     return
+            elif action == 'clientuserinfochangedguid':
+                self.rememberName(re.sub(r'^([0-9]+) [^ ]+ ', r'\1 ', data))  # ET: "<cid> <guid> <userinfo>"
 
         func = 'On%s' % string.capwords(action).replace(' ', '')
         
@@ -366,6 +369,10 @@ class AbstractParser(b3.parser.Parser):
     # SECURITY: B3 reads the log later than the game writes it, but an answer to rcon is about now. It only says who
     # wrote a line of the log when nobody joined or left the slot in what B3 has not read yet.
     _reSlotChange = re.compile(r'^[ \t]*(?:[0-9:.]+[ \t]*)?client(?:dis)?connect:[ \t]*([0-9]+)', re.IGNORECASE | re.MULTILINE)
+    # lines which give a slot another name or player
+    _reSlotName = re.compile(r'^[ \t]*(?:[0-9:.]+[ \t]*)?client(?:connect|disconnect|userinfo[a-z]*):[ \t]*([0-9]+)',
+                             re.IGNORECASE | re.MULTILINE)
+    _reNewGame = re.compile(r'^[ \t]*(?:[0-9:.]+[ \t]*)?initgame:', re.IGNORECASE | re.MULTILINE)
     # lines after which the names on the server may not be those of the lines before
     _reNameChange = re.compile(r'^[ \t]*(?:[0-9:.]+[ \t]*)?(?:client[a-z]*|initgame):', re.IGNORECASE | re.MULTILINE)
     _reChatLine = re.compile(r'^[ \t]*(?:[0-9:.]+[ \t]*)?(?:say|tell)[a-z]*:', re.IGNORECASE | re.MULTILINE)
@@ -398,10 +405,13 @@ class AbstractParser(b3.parser.Parser):
                 if not 0 <= stat.st_size - position <= self._maxUnread:
                     return None
                 partial = self._partialLine
+                # without moving the position of B3's own file object: that belongs to the thread which reads the log
                 if stat.st_size == position:
                     rest = b''
+                elif hasattr(os, 'pread'):
+                    # also right for a log which was renamed and which the server still writes to
+                    rest = os.pread(log.fileno(), self._maxUnread, position)
                 else:
-                    # not through B3's own file object: its position belongs to the thread which reads the log
                     with open(name, 'rb') as f:
                         if not os.path.samestat(stat, os.fstat(f.fileno())):
                             return None
@@ -458,6 +468,7 @@ class AbstractParser(b3.parser.Parser):
     _statusComplete = True  # whether the last status answer was
     _cutAnswers = 0
     _namesPending = False  # the players who were there before B3 are not known by name yet
+    _openSlots = frozenset()  # those of single slots, whose name changes in the log B3 has not read yet
 
     @property
     def _slotChecks(self):
@@ -616,21 +627,31 @@ class AbstractParser(b3.parser.Parser):
             self._ghosts.pop(bclient['cid'], None)
             if bclient.get('name'):
                 self._slotNames[bclient['cid']] = (bclient['name'], line)
+                self._openSlots = self._openSlots - {bclient['cid']}
 
     def rememberStatusNames(self, rows):
         """
         Note the names in rcon status, for the players the game log did not name yet.
+        SECURITY: a slot which gets another name or player in the unread log had an older name when the lines B3 reads
+        now were written, and that one is not known: the slot stays open until its line is read or the server is asked
+        again. While one is open every chat line may be his, and belongs to nobody (see findSpeaker).
         """
         self._cutAnswers = self._cutAnswers + 1 if rows is not None and not self._statusComplete else 0
         if rows is None and self._statusUnreadable:
             self._namesPending = False  # nothing better will come: the names in the game log have to do
+            self._openSlots = frozenset()
             return
         self._namesPending = rows is None or 0 < self._cutAnswers < 3  # always "cut": a row B3 cannot read
         unread = self.unreadLog()
-        if unread is None or self._reNameChange.search(unread):
+        if unread is None or self._reNewGame.search(unread):
             self._namesPending = True  # they may have had other names when they wrote the lines B3 reads now
             return
-        for cid, row in (rows or {}).items():
+        if rows is None:
+            return
+        self._openSlots = frozenset(self._reSlotName.findall(unread)) - set(self._slotNames)
+        for cid, row in rows.items():
+            if cid in self._openSlots:
+                continue
             self._slotNames.setdefault(cid, (re.sub(r'\^7$', '', row['name']).lstrip(), None))
 
     def joinConnectedPlayers(self):
@@ -669,17 +690,22 @@ class AbstractParser(b3.parser.Parser):
         """
         return 'level' if self.hasLevel(cid) else 'chat'
 
+    def hasChatTurn(self, cid):
+        """
+        Whether the slot may use a chat reserve now.
+        """
+        turn = self._slotRetryDelay if self.hasLevel(cid) else self._rconBudgetPeriod
+        return time.time() - self._chatTurns.get(cid, -turn) >= turn
+
     def askAboutSpeaker(self, cid, ask):
         """
         Find out now who is on the slot a chat line comes from. That is paid from the chat reserves, for one player only
         once per period: who writes all the time does not use them up for the others.
         :param ask: the function which does it
         """
-        now = time.time()
-        turn = self._slotRetryDelay if self.hasLevel(cid) else self._rconBudgetPeriod
-        reserve = now - self._chatTurns.get(cid, -turn) >= turn and self._speaker is None
+        reserve = self.hasChatTurn(cid) and self._speaker is None
         if reserve:
-            self._chatTurns[cid] = now
+            self._chatTurns[cid] = time.time()
             self._speaker = cid
             self._slotFailures.pop(cid, None)
             if cid in self._slotChecks:
@@ -1037,7 +1063,7 @@ class AbstractParser(b3.parser.Parser):
         nobody: a copied name must never run commands with the other player's level.
         """
         prefixes = prefixes or self.chatPrefixes
-        if self._namesPending:
+        if self._namesPending or self._openSlots:
             self.rememberStatusNames(self.getStatusRows())
             self.warning('Chat line ignored: the server had not said yet who is connected: %r', line)
             return None, None
@@ -1048,7 +1074,8 @@ class AbstractParser(b3.parser.Parser):
             cid = cids[0]
             if cid in self._slotChecks:
                 self.askAboutSpeaker(cid, self.verifySlot)
-            elif found[cid][0] is None and cid in self._slotNames and cid not in getattr(self, '_counter', ()):
+            elif self.isWaiting(cid) and cid in self._slotNames and (found[cid][0] is None or self.hasChatTurn(cid)):
+                # also for a guest: his level is not known yet (once per turn, he may stay a guest)
                 self.askAboutSpeaker(cid, self.identifySlot)
             found, cids = self.speakers(line, prefixes)
             cids = cids or [cid]
@@ -1092,7 +1119,7 @@ class AbstractParser(b3.parser.Parser):
         self._nextIdentify = now + self._identifyInterval
         self._identifying = True
         try:
-            if self._namesPending and self.mayAskServer():
+            if (self._namesPending or self._openSlots) and self.mayAskServer():
                 self.rememberStatusNames(self.getStatusRows())
             waiting = [cid for cid in set(self._slotNames) | set(self._slotChecks) if self.isWaiting(cid)]
             self.reportUnknown(waiting, now)

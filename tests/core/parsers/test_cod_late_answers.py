@@ -165,6 +165,11 @@ class Test_names_with_a_separator(CodLateTestCase):
                 return [(e.client.cid, e.target.cid) for e in events if e.type == self.console.getEventID('EVT_CLIENT_KILL')]
             self.assertEqual([('3', '4')], kills('K;%s;4;axis;a;b;%s;3;allies;Boss;%s' % (evil, boss, tail)), name)
             self.assertEqual([('4', '3')], kills('K;%s;3;axis;Boss;%s;4;allies;a;b;c;%s' % (boss, evil, tail)), name)
+            # the victim's name does, and the attacker is a bot, the world or has no guid: the admin killed nobody
+            for attacker in ('0;7;axis;bot1', ';-1;world;', ';4;axis;x', 'zz;-1;axis;x'):
+                self.assertEqual([], kills('K;%s;4;axis;a;%s;3;axis;b;%s;%s' % (evil, boss, attacker, tail)), (name, attacker))
+                events = [c[0][0] for c in self.console.queueEvent.call_args_list]
+                self.assertEqual([], [e for e in events if e.client and e.client.cid == '3'], (name, attacker))
             # his name looks like the fields of another attacker
             self.assertEqual([], kills('K;%s;3;axis;Boss;%s;4;allies;a;%s;3;axis;b;%s' % (boss, evil, boss, tail)), name)
             self.console.clients.getByCID('4').disconnect()

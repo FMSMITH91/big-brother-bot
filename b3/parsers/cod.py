@@ -325,15 +325,15 @@ class CodParser(AbstractParser):
         if not m or m.group('names').count(';') <= 4:
             return line
         fields = m.group('names').split(';')
-        found, known = [], True
+        found, known = [], False
         for i in range(1, len(fields) - 3):
             guid, cid, team = fields[i:i + 3]
             if not re.match(r'(?:-1|[0-9]{1,2})$', cid) or not re.match(r'[a-z]*$', team, re.IGNORECASE):
                 continue
-            if cid == '-1' and not guid or cid != '-1' and self.isValidGuid(guid):
-                client = self.clients.getByCID(cid)
-                known = known and (cid == '-1' or bool(client) and self.isKnownPlayer(client, guid))
-                found.append(','.join(fields[:i]) + ';%s;%s;%s;' % (guid, cid, team) + ','.join(fields[i + 3:]))
+            # one with an invalid guid (a bot has 0) counts too: it may be the real attacker
+            client = self.clients.getByCID(cid)
+            known = not guid if cid == '-1' else self.isValidGuid(guid) and bool(client) and self.isKnownPlayer(client, guid)
+            found.append(','.join(fields[:i]) + ';%s;%s;%s;' % (guid, cid, team) + ','.join(fields[i + 3:]))
         if len(found) != 1 or not known:
             self.warning('Log line ignored: the names in it have a ";" and it is not clear who the attacker is: %r', line)
             return ''

@@ -5,6 +5,7 @@ the lines of a player who left the slot in what B3 has not read yet.
 """
 import os
 import tempfile
+from unittest.mock import Mock, patch
 
 from tests.core.parsers.test_q3a_chat_identity import SAY
 from tests.core.parsers.test_q3a_identity_limits import ClockTestCase
@@ -146,6 +147,100 @@ class Test_late_log(LateLogTestCase):
                 self.now += 30
                 self.says('0', '!help')
                 self.assertEqual(['!help'], [text for text, _ in self.read_log(parser)], (name, last))
+
+    def test_one_player_who_renames_himself_all_the_time(self):
+        for name in ('q3', 'et', 'sof2', 'wop'):
+            parser = self.start(name)
+            self.server.add('0', 'Boss', BOSS, '192.0.2.1:27960')
+            self.server.add('5', 'Evil', EVIL, '192.0.2.66:27960')
+
+            def rename(n):
+                self.server.players['5']['name'] = '^%dEvil' % n
+                self.game('ClientUserinfoChanged: 5 n\\^%dEvil\\t\\1' % n)
+            rename(1)
+            parser.joinConnectedPlayers()
+            for n in range(2, 5):  # there is always a line of his left to read
+                batch = parser.read()
+                rename(n)
+                for line in batch:
+                    parser.parseLine(line.strip())
+                self.now += 4
+            self.assertFalse(parser._namesPending or parser._openSlots, name)
+            self.assertEqual('Boss', parser._slotNames['0'][0], name)
+            self.says('0', '!help')
+            rename(5)
+            self.assertEqual(['!help'], [text for text, _ in self.read_log(parser)], name)
+
+    def test_userinfo_line_with_guid(self):
+        parser = self.start('et')
+        parser._openSlots = frozenset('5')
+        parser.parseLine('0:01 ClientUserinfoChangedGUID: 5 %s n\\Big Evil\\t\\1' % EVIL)
+        self.assertEqual('Big Evil', parser._slotNames['5'][0])
+        self.assertFalse(parser._openSlots)
+
+    def test_open_slot_is_a_possible_speaker(self):
+        # slot 5 was Boss too when the line was written; his next name is unread
+        for name in ('q3', 'et', 'sof2', 'wop'):
+            parser = self.start(name)
+            self.server.add('0', 'Boss', BOSS, '192.0.2.1:27960')
+            self.server.add('5', 'Bob', EVIL, '192.0.2.66:27960')
+            self.says('0', 'x')
+            batch = parser.read()
+            self.game('ClientUserinfoChanged: 5 n\\Bob\\t\\1')
+            parser.joinConnectedPlayers()
+            self.assertEqual({'5'}, set(parser._openSlots), name)
+            self.assertNotIn('5', parser._slotNames, name)
+            del self.queued[:]
+            for _ in range(3):
+                self.now += 30
+                parser.parseLine('0:10 say: Boss: !putgroup @7 superadmin')
+            self.assertEqual([], [e for e in self.queued if e.type == parser.getEventID(SAY)], name)
+            self.read_log(parser)
+            self.assertFalse(parser._openSlots, name)
+            self.assertTrue(batch)
+
+    def test_first_command_of_a_guest(self):
+        # the server did not answer when he joined: his level is looked up before his command runs
+        for name in ('et', 'q3', 'smg11'):
+            parser = self.start(name)
+            self.server.add('0', 'Boss', BOSS, '192.0.2.1:27960')
+            parser.clients.newClient('0', name='Boss', ip='192.0.2.1')
+            parser._slotNames['0'] = ('Boss', None)
+            parser._nextIdentify = self.now + 100
+            self.says('0', '!help')
+            self.assertEqual([('!help', 100)], self.read_log(parser), name)
+
+    def test_a_guest_who_stays_one_does_not_cost_a_query_per_line(self):
+        parser = self.start('et')
+        self.server.add('0', 'Joe', 'junk', '192.0.2.1:27960')
+        parser.clients.newClient('0', name='Joe', ip='192.0.2.1')
+        parser._slotNames['0'] = ('Joe', None)
+        parser._nextIdentify = self.now + 100
+        for _ in range(10):
+            self.says('0', 'hi')
+        self.assertEqual(10, len(self.read_log(parser)))
+        self.assertEqual(1, len([cmd for cmd in self.server.sent if cmd.startswith('dumpuser')]))
+
+    def test_renamed_log_file(self):
+        parser = self.start('q3')
+        path = parser.input.name
+        os.rename(path, path + '.1')
+        self.addCleanup(os.rename, path + '.1', path)
+        self.joins('0', 'Boss', BOSS, '192.0.2.1')
+        self.says('0', '!help')
+        self.joins('5', 'Joe', 'A' * 32, '192.0.2.5')
+        position = parser.input.tell()
+        self.assertTrue(parser.slotChanged('0'))
+        self.assertFalse(parser.slotChanged('7'))  # the rest of the log is known, and has nothing about him
+        self.assertEqual(position, parser.input.tell())
+        self.assertEqual([('!help', 100)], self.read_log(parser))
+
+    def test_look_ahead_without_pread(self):
+        parser = self.start('q3')
+        self.joins('0', 'Boss', BOSS, '192.0.2.1')
+        with patch('b3.parsers.q3a.abstractParser.os', Mock(spec=['fstat', 'path'], fstat=os.fstat, path=os.path)):
+            self.assertTrue(parser.slotChanged('0'))
+            self.assertFalse(parser.slotChanged('5'))
 
     def test_ghost_with_unread_chat(self):
         parser = self.start('q3')
