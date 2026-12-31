@@ -84,6 +84,10 @@ class IpbanPlugin(b3.plugin.Plugin):
         Examine players ip address and allow/deny connection.
         """
         client = event.client
+        if not client.ip:
+            # unknown ip: it would match every banned client whose ip is unknown too
+            self.debug('%s has no known ip: nothing to check' % client.name)
+            return
         # check the level of the connecting client before applying the filters
         if client.maxLevel > self._maxLevel:
             self.debug('%s is a higher level user and allowed to connect' % client.name)

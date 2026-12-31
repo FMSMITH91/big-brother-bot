@@ -71,7 +71,7 @@ class StatusPlugin(b3.plugin.Plugin):
             'cvars': """CREATE TABLE IF NOT EXISTS %(cvars)s (
                             id INT(3) NOT NULL AUTO_INCREMENT,
                             Updated VARCHAR(25) NOT NULL ,
-                            Name VARCHAR(32) NOT NULL ,
+                            Name VARCHAR(255) NOT NULL ,
                             Level INT(10) NOT NULL ,
                             DBID INT(10) NOT NULL ,
                             CID VARCHAR(32) NOT NULL ,
@@ -83,7 +83,7 @@ class StatusPlugin(b3.plugin.Plugin):
                             GUID VARCHAR(36) NOT NULL ,
                             PBID VARCHAR(32) NOT NULL ,
                             Team INT(1) NOT NULL ,
-                            ColorName VARCHAR(32) NOT NULL,
+                            ColorName VARCHAR(255) NOT NULL,
                             PRIMARY KEY (id)
                          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 AUTO_INCREMENT=1;"""
         },
@@ -98,7 +98,7 @@ class StatusPlugin(b3.plugin.Plugin):
             'cvars': """CREATE TABLE IF NOT EXISTS %(cvars)s (
                             id SERIAL PRIMARY KEY,
                             Updated VARCHAR(25) NOT NULL,
-                            Name VARCHAR(32) NOT NULL,
+                            Name VARCHAR(255) NOT NULL,
                             Level INTEGER NOT NULL,
                             DBID INTEGER NOT NULL,
                             CID VARCHAR(32) NOT NULL,
@@ -110,7 +110,7 @@ class StatusPlugin(b3.plugin.Plugin):
                             GUID VARCHAR(36) NOT NULL,
                             PBID VARCHAR(32) NOT NULL,
                             Team SMALLINT NOT NULL,
-                            ColorName VARCHAR(32) NOT NULL);""",
+                            ColorName VARCHAR(255) NOT NULL);""",
         },
         'sqlite': {
 
@@ -123,7 +123,7 @@ class StatusPlugin(b3.plugin.Plugin):
             'cvars': """CREATE TABLE IF NOT EXISTS %(cvars)s (
                             id INTEGER PRIMARY KEY AUTOINCREMENT,
                             Updated VARCHAR(25) NOT NULL ,
-                            Name VARCHAR(32) NOT NULL ,
+                            Name VARCHAR(255) NOT NULL ,
                             Level INTEGER NOT NULL ,
                             DBID INTEGER NOT NULL ,
                             CID VARCHAR(32) NOT NULL ,
@@ -135,7 +135,7 @@ class StatusPlugin(b3.plugin.Plugin):
                             GUID VARCHAR(36) NOT NULL ,
                             PBID VARCHAR(32) NOT NULL ,
                             Team SMALLINT NOT NULL ,
-                            ColorName VARCHAR(32) NOT NULL);""",
+                            ColorName VARCHAR(255) NOT NULL);""",
         }
 
     }
@@ -150,6 +150,7 @@ class StatusPlugin(b3.plugin.Plugin):
         """
         Load plugin configuration.
         """
+        self._ftpstatus = False
         try:
 
             if self.config.get('settings', 'output_file')[0:6] == 'ftp://':

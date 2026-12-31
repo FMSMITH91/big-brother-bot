@@ -185,7 +185,7 @@ class GeowelcomePlugin(WelcomePlugin):
                     self.console.say(self.getMessage('announce_first_geo', info))
 
             if self._welcomeFlags & F_CUSTOM_GREETING and client.greeting:
-                _info = {'greeting': client.greeting % info}
+                _info = {'greeting': self.render_greeting(client.greeting, self.get_greeting_info(client))}
                 _info.update(info)
                 self.console.say(self.getMessage('greeting', _info))
         else:

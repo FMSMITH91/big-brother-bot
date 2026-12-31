@@ -23,7 +23,14 @@
 # ################################################################### #
 
 import logging
+import os
+import queue
+import shutil
+import tempfile
+import threading
+import time
 import unittest
+from unittest.mock import Mock
 from b3.clients import Client
 from b3.parser import Parser
 
@@ -391,3 +398,81 @@ class Test_alias_purge(unittest.TestCase):
         parser = self.parser('a year')
         parser.setupAliasPurge()
         self.assertFalse(parser.storage.purgeAliases.called)
+
+
+class Test_shutdown(unittest.TestCase):
+
+    def setUp(self):
+        from b3.events import eventManager
+        self.parser = DummyParser()
+        self.parser.exiting = threading.Lock()
+        self.parser.Events = eventManager
+        self.parser.queue = queue.Queue(10)
+        self.parser._handlers = {}
+        self.parser._eventsStats = Mock()
+        self.parser._plugins = {}
+        self.parser._cron = Mock()
+        self.parser.storage = Mock()
+
+    def test_a_failing_plugin_does_not_prevent_the_rest(self):
+        bad, good = Mock(), Mock()
+        bad.parseEvent.side_effect = OSError('cannot write')
+        self.parser._plugins = {'bad': bad, 'good': good}
+        self.parser._cron.stop.side_effect = RuntimeError('x')
+        self.parser.shutdown()
+        self.assertTrue(good.parseEvent.called)
+        self.parser._cron.stop.assert_called_once_with()
+        self.parser.storage.shutdown.assert_called_once_with()
+
+    def test_from_a_thread_which_is_not_the_event_handler(self):
+        # the event thread waited forever for an event, and the main thread for the event thread
+        handler = threading.Thread(target=self.parser.handleEvents, daemon=True)
+        handler.start()
+        finished = []
+        self.parser.storage.shutdown.side_effect = lambda: (time.sleep(2), finished.append(True))
+        threading.Thread(target=self.parser.shutdown, daemon=True).start()
+        handler.join(8)
+        self.assertFalse(handler.is_alive())
+        self.assertEqual([True], finished)  # the main thread must not exit before the shutdown is complete
+        self.assertTrue(self.parser.exiting.acquire(timeout=1))
+
+
+class Test_loadPlugins_requirements(unittest.TestCase):
+
+    def load(self, **plugins):
+        """
+        :param plugins: plugin name -> class body, all listed in b3.ini except those whose name starts with "auto"
+        """
+        from b3.config import CfgConfigParser, MainConfig
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        for name, body in plugins.items():
+            with open(os.path.join(folder, name + '.py'), 'w') as f:
+                f.write('from b3.plugin import Plugin\nclass %sPlugin(Plugin):\n    requiresConfigFile = False\n'
+                        '    %s\n' % (name.title(), body))
+        with open(os.path.join(folder, 'admin.py'), 'w') as f:
+            f.write('from b3.plugin import Plugin\nclass AdminPlugin(Plugin):\n    requiresConfigFile = False\n')
+        config = CfgConfigParser(allow_no_value=True)
+        config.loadFromString('[b3]\nexternal_plugins_dir: %s\n[plugins]\nadmin:\n%s\n[plugins_custom_path]\n'
+                              'admin: %s\n' % (folder, '\n'.join('%s:' % n for n in plugins if n[:4] != 'auto'), folder))
+        parser = DummyParser()
+        parser.config = MainConfig(config)
+        parser.screen = Mock()
+        parser.storage = Mock(protocol='sqlite')
+        from b3.events import eventManager
+        parser.Events = eventManager
+        parser._handlers = {}
+        parser.loadPlugins()
+        return sorted(parser._plugins)
+
+    def test_plugin_requiring_a_discarded_one(self):
+        # xbase does not support this game: B3 used to stop with "cyclic or missing dependancy detected"
+        self.assertEqual(['admin', 'xother'], self.load(
+            xbase="requiresParsers = ['another game']", xchild="requiresPlugins = ['xbase']",
+            xgrandchild="requiresPlugins = ['admin', 'xchild']", xother='pass'))
+
+    def test_requirement_shared_with_a_discarded_plugin(self):
+        self.assertEqual(['admin', 'autoshared', 'xgood'], self.load(
+            autoshared='pass', xbad="requiresPlugins = ['autoshared', 'xmissing']",
+            xgood="requiresPlugins = ['autoshared']"))
+

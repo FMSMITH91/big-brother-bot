@@ -1,0 +1,11 @@
+# What the Windows installer bundles with B3: the dependencies of setup.py, PostgreSQL storage and the sftpytail plugin.
+# requirements.txt pins them with their hashes. Regenerate it with Python 3.14, in this folder:
+#   pip-compile --generate-hashes --strip-extras requirements.in
+pymysql>=1.0
+python-dateutil>=2.8
+feedparser>=6.0
+requests>=2.25
+maxminddb>=2.6
+pyasyncore>=1.0
+psycopg2-binary>=2.9
+paramiko>=3.0

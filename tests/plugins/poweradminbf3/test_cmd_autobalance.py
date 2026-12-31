@@ -23,6 +23,8 @@
 # ################################################################### #
 from unittest.mock import Mock, patch # http://www.voidspace.org.uk/python/mock/mock.html
 from b3.config import CfgConfigParser
+from b3.parsers.frostbite2.protocol import CommandFailedError
+from b3.parsers.frostbite2.protocol import NetworkError
 from b3.plugins.poweradminbf3 import Poweradminbf3Plugin
 from tests.plugins.poweradminbf3 import Bf3TestCase
 
@@ -148,3 +150,43 @@ autobalance: mod
         self.moderator.says("!autobalance off")
         self.assertEqual(["Autobalance now disabled"], self.moderator.message_history)
         self.assertFalse(self.p._autobalance)
+
+
+class Test_run_autobalance(Bf3TestCase):
+
+    def setUp(self):
+        super(Test_run_autobalance, self).setUp()
+        self.conf = CfgConfigParser()
+        self.conf.loadFromString("[commands]")
+        self.p = Poweradminbf3Plugin(self.console, self.conf)
+        self.p.onLoadConfig()
+        self.p.onStartup()
+        self.p.console._cron = Mock()
+        self.p.start_autobalance_cron = Mock()
+        self.p._autobalance_message_interval = 0
+        self.console.say = Mock()
+        self.p._joined_order = []
+        for player in (self.joe, self.simon, self.reg, self.moderator):
+            player.connects(player.name)
+            player.teamId = 1
+        self.p._no_autoassign_level = 100
+        self.p._joined_order = ['Moderator', 'Reg', 'Simon', 'Joe']
+
+    def test_player_who_cannot_be_moved(self):
+        moved = []
+
+        def write(cmd, *args, **kwargs):
+            if cmd[0] == 'admin.movePlayer':
+                if cmd[1] == 'Joe':
+                    raise CommandFailedError(['InvalidPlayerName'])
+                moved.append(cmd[1])
+            return []
+        self.console.write = write
+        self.p.run_autobalance()
+        self.assertEqual(['Simon', 'Reg'], moved)
+        self.p.start_autobalance_cron.assert_called_once_with()
+
+    def test_next_check_is_planned_after_an_error(self):
+        self.console.write = Mock(side_effect=NetworkError('not connected'))
+        self.assertRaises(NetworkError, self.p.run_autobalance)
+        self.p.start_autobalance_cron.assert_called_once_with()

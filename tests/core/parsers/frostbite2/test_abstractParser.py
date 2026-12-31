@@ -1183,6 +1183,122 @@ class Test_run_loop(AbstractParser_TestCase):
         self.assertIs(self.connections[0], self.seen_connections[1])
 
 
+    def test_connection_lost_during_setup_is_retried(self):
+        from b3.parsers.frostbite2.protocol import NetworkError
+
+        def setup_frostbite_connection():
+            self.setup_calls += 1
+            self.new_connection()
+            if self.setup_calls <= 2:
+                raise NetworkError("Lost connection to Frostbite2 server")
+
+        self.parser.setup_frostbite_connection = Mock(side_effect=setup_frostbite_connection)
+        self.parser.health = Mock()
+        # WHEN
+        self.run_parser(packets=[], max_iterations=2)
+        # THEN
+        self.assertEqual(3, self.setup_calls)
+        self.assertIsNone(self.parser.exitcode)
+        self.assertEqual(2, self.parser.health.record_rcon.call_count)
+        # AND events are being waited for: the server is healthy, however quiet it is
+        self.assertTrue(self.parser.health.record_read.called)
+        self.parser.health.stop.assert_called_once_with(None)
+
+    def test_waiting_to_reconnect_is_bounded_and_ends_with_b3(self):
+        self.parser._nbConsecutiveConnFailure = 50
+        self.parser.working = True
+        with patch('b3.parsers.frostbite2.abstractParser.time.sleep') as sleep:
+            self.parser._connection_setup_failed('err')
+            self.assertEqual(30, sum(c[0][0] for c in sleep.call_args_list))
+            sleep.reset_mock()
+            self.parser.working = False
+            self.parser._connection_setup_failed('err')
+            self.assertFalse(sleep.called)
+
+    def test_plugin_configurations_are_reloaded_on_request(self):
+        self.parser.setup_frostbite_connection = Mock(side_effect=self.new_connection)
+        self.parser.reloadPluginConfigs = Mock()
+        self.parser.requestReload()
+        self.run_parser(packets=[], max_iterations=2)
+        self.parser.reloadPluginConfigs.assert_called_once_with()
+
+
+class Test_changeMap(Map_related_TestCase):
+    maps = (
+        ('MP_001', 'ConquestLarge0', '2'),
+        ('MP_003', 'RushLarge0', '1'),
+        )
+    map_indices = [0, 1]
+
+    def setUp(self):
+        Map_related_TestCase.setUp(self)
+        self.parser.getSupportedMapIds = Mock(return_value=['MP_001', 'MP_003'])
+        self.parser.game.gameType = 'ConquestLarge0'
+
+    def commands(self):
+        return [c[0][0] for c in self.parser.write.call_args_list
+                if c[0][0][0] in ('mapList.add', 'mapList.setNextMapIndex', 'mapList.runNextRound')]
+
+    def test_map_already_in_rotation_is_not_added_again(self):
+        self.parser.changeMap('MP_003', 'RushLarge0', 1)
+        self.assertEqual([('mapList.setNextMapIndex', 1), ('mapList.runNextRound',)], self.commands())
+
+    def test_map_already_in_rotation_without_gamemode(self):
+        self.parser.changeMap('MP_003')
+        self.assertEqual([('mapList.setNextMapIndex', 1), ('mapList.runNextRound',)], self.commands())
+
+    def test_map_in_rotation_with_another_gamemode(self):
+        self.parser.changeMap('MP_003', 'ConquestLarge0', 1)
+        self.assertEqual([('mapList.add', 'MP_003', 'ConquestLarge0', 1, 1), ('mapList.setNextMapIndex', 1),
+                          ('mapList.runNextRound',)], self.commands())
+
+
+class Test_message_to_a_player_who_left(AbstractParser_TestCase):
+
+    def test_message_is_dropped(self):
+        conf = XmlConfigParser()
+        conf.loadFromString("<configuration/>")
+        self.parser = ConcretegameParser(conf)
+        self.parser.write = Mock()
+        joe = self.parser.clients.newClient(cid='joe', name='joe', guid="bbbbbbbb5555555")
+        joe.message('hello')
+        joe.messagehandler.join(5)
+        joe.disconnect()
+        self.parser.write.reset_mock()
+        # WHEN
+        joe.message('are you there?')  # must not raise
+        # THEN
+        self.assertFalse(self.parser.write.called)
+        del joe.messagequeue  # None: tearDown expects a queue
+
+
+class Test_write_updates_the_health_file(AbstractParser_TestCase):
+
+    def setUp(self):
+        conf = XmlConfigParser()
+        conf.loadFromString("<configuration/>")
+        self.parser = ConcretegameParser(conf)
+        self.parser.output = Mock()
+        self.parser.health = Mock()
+
+    def test_command_answered_without_data(self):
+        self.parser.output.write.return_value = []
+        self.parser.write(('admin.say', 'hi', 'all'))
+        self.parser.health.record_rcon.assert_called_once_with(reply='OK')
+
+    def test_command_refused(self):
+        self.parser.output.write.side_effect = CommandFailedError(['PlayerNotFound'])
+        self.assertRaises(CommandFailedError, self.parser.write, ('admin.killPlayer', 'Joe'))
+        self.parser.health.record_rcon.assert_called_once_with(reply='OK')
+
+    def test_no_response(self):
+        from b3.parsers.frostbite2.protocol import CommandTimeoutError
+        error = CommandTimeoutError('did not receive any response')
+        self.parser.output.write.side_effect = error
+        self.assertRaises(CommandTimeoutError, self.parser.write, ('serverInfo',))
+        self.parser.health.record_rcon.assert_called_once_with(error=error)
+
+
 class Test_OnPlayerSpawn(AbstractParser_TestCase):
 
     def setUp(self):

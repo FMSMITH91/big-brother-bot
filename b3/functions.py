@@ -30,7 +30,6 @@ import os
 import re
 import sys
 import shutil
-import urllib.request, urllib.error, urllib.parse
 import zipfile
 
 from hashlib import md5
@@ -71,14 +70,8 @@ def hide_url_password(url):
     e.g. ftp://user:secret@host/path -> ftp://user:******@host/path
     :param url: The URL to sanitize
     """
-    try:
-        parts = urllib.parse.urlsplit(url)
-    except ValueError:
-        return url
-    if parts.password is None:
-        return url
-    netloc = parts.netloc.replace(':%s@' % parts.password, ':******@', 1)
-    return urllib.parse.urlunsplit(parts._replace(netloc=netloc))
+    # the same reading of the URL as splitDSN(): a password may hold characters such as # / ? @
+    return re.sub(r'^([a-z][a-z0-9+.-]*://[^:/]*:)' + _DSN_USERINFO_END + '@', r'\1******@', url, flags=re.IGNORECASE)
 
 
 def own_class_containers(obj):
@@ -138,15 +131,20 @@ def main_is_frozen():
     return hasattr(sys, "frozen")
 
 
+# a password ends at the last @ before the path: it may contain @, and / as long as no @ comes before it
+_DSN_USERINFO_END = r'[^@]*(?:@[^/@]*)*'
+
+
 def splitDSN(url):
     """
     Return a dict containing the database connection
     arguments specified in the given input url.
+    The user name and the password are taken as they are written: %40 is not decoded.
     """
     m = re.match(r'^(?:(?P<protocol>[a-z]+)://)?'
                  r'(?:(?P<user>[^:]+)'
                  r'(?::'
-                 r'(?P<password>[^@]*?))?@)?'
+                 r'(?P<password>' + _DSN_USERINFO_END + r'))?@)?'
                  r'(?P<host>[^/:]+)?(?::'
                  r'(?P<port>\d+))?'
                  r'(?P<path>.*)', url)
@@ -622,9 +620,12 @@ def hash_file(filepath):
 
 def corrent_spell(c_word, wordbook):
     """
-    Simplified spell checker from Peter Norvig.
-    http://www.norvig.com/spell-correct.html
+    Simplified spell checker after Peter Norvig (http://www.norvig.com/spell-correct.html): return the word of the
+    wordbook which is one or else two edits away from the given word, or False.
+    The work only depends on the size of the wordbook: any player can send an unknown command of any length.
     """
+    max_edits = 2
+
     def words(text):
         return re.findall('[a-z]+', text.lower())
 
@@ -635,25 +636,32 @@ def corrent_spell(c_word, wordbook):
         return model
 
     nwords = train(words(wordbook))
-    alphabet = 'abcdefghijklmnopqrstuvwxyz'
 
-    def edits1(word):
-        splits = [(word[:i], word[i:]) for i in range(len(word) + 1)]
-        deletes = [a + b[1:] for a, b in splits if b]
-        transposes = [a + b[1] + b[0] + b[2:] for a, b in splits if len(b) > 1]
-        replaces = [a + c + b[1:] for a, b in splits for c in alphabet if b]
-        inserts = [a + c + b for a, b in splits for c in alphabet]
-        return set(deletes + transposes + replaces + inserts)
-
-    def known_edits2(word):
-        return set(e2 for e1 in edits1(word) for e2 in edits1(e1) if e2 in nwords)
-
-    def known(word):
-        return set(w for w in word if w in nwords)
+    def edits(a, b):
+        """
+        Return the number of letters to insert, delete, replace or swap with the next one to turn a into b.
+        """
+        before, previous = None, list(range(len(b) + 1))
+        for i in range(1, len(a) + 1):
+            current = [i]
+            for j in range(1, len(b) + 1):
+                cost = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (a[i - 1] != b[j - 1]))
+                if i > 1 and j > 1 and a[i - 1] == b[j - 2] and a[i - 2] == b[j - 1]:
+                    cost = min(cost, before[j - 2] + 1)
+                current.append(cost)
+            before, previous = previous, current
+        return previous[-1]
 
     def correct(word):
-        candidates = known([word]) or known(edits1(word)) or known_edits2(word) or [word]
-        return max(candidates, key=nwords.get)
+        candidates = {}
+        for known in list(nwords):
+            # words whose lengths differ more than that cannot match: do not compare them
+            if abs(len(known) - len(word)) <= max_edits:
+                candidates.setdefault(edits(word, known), []).append(known)
+        for distance in range(max_edits + 1):
+            if distance in candidates:
+                return max(candidates[distance], key=nwords.get)
+        return word
 
     result = correct(c_word)
     if result == c_word:

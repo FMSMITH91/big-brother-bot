@@ -26,6 +26,7 @@ import b3
 import os
 import re
 import sys
+import threading
 import _thread
 
 from b3.clients import Client
@@ -61,6 +62,19 @@ class DatabaseStorage(Storage):
     _password_column_length_query = None
     _widen_password_column_query = None
 
+    # Sizes of the text columns of b3.sql which hold free text, and the largest value of its INTEGER columns:
+    # PostgreSQL and MySQL (strict mode) refuse a whole row when one value does not fit.
+    MAX_INTEGER = 2147483647
+    MAX_LENGTHS = {
+        'clients': {'name': 32, 'greeting': 128},
+        'aliases': {'alias': 32},
+        'penalties': {'reason': 255, 'data': 255},
+    }
+    MAX_KEYWORD_LENGTH = 16
+
+    _reRead = re.compile(r'^\s*(SELECT|SHOW)\b', re.IGNORECASE)
+    _retrying = threading.local()
+
     db = None
     dsn = None
     dsnDict = None
@@ -77,6 +91,7 @@ class DatabaseStorage(Storage):
         self.console = console
         self.db = None
         self._lock = _thread.allocate_lock()
+        self._connectLock = threading.RLock()  # one thread reconnects, the others wait for its connection
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -138,6 +153,7 @@ class DatabaseStorage(Storage):
         """
         Return a client object fetching data from the storage.
         :param client: The client object to fill with fetch data.
+        :raise KeyError: If there is no such client. Any other exception means that the storage could not tell.
         """
         self.console.debug('Storage: getClient %s' % client)
         where = {'id': client.id} if client.id > 0 else {'guid': client.guid}
@@ -145,9 +161,6 @@ class DatabaseStorage(Storage):
         try:
 
             cursor = self.query(QueryBuilder(self.db).SelectQuery('*', 'clients', where, None, 1))
-            if not cursor.rowcount:
-                raise KeyError('no client matching guid %s' % client.guid)
-
             found = False
             for k, v in cursor.getRow().items():
                 #if hasattr(client, k) and getattr(client, k):
@@ -162,8 +175,8 @@ class DatabaseStorage(Storage):
 
             return client
 
-        except Exception:
-            # query failed, try local cache
+        except Exception as e:
+            # no such client or query failed: try local cache
             if self.console.config.has_option('admins_cache', client.guid):
                 data = self.console.config.get('admins_cache', client.guid, True)
                 self.console.debug('pulling user form admins_cache %s' % data)
@@ -173,6 +186,9 @@ class DatabaseStorage(Storage):
                 client._tempLevel = int(level.strip())
                 return client
             else:
+                if not isinstance(e, KeyError):
+                    # the storage could not answer: this does not mean that the client is unknown
+                    raise
                 raise KeyError('no client matching guid %s in admins_cache' % client.guid)
 
     def getClientsMatching(self, match):
@@ -212,6 +228,7 @@ class DatabaseStorage(Storage):
             if hasattr(client, self.getVar(f)):
                 data[f] = getattr(client, self.getVar(f))
 
+        self._fit('clients', data)
         self.console.debug('Storage: setClient data %s' % data)
         if client.id > 0:
             self.query(QueryBuilder(self.db).UpdateQuery(data, 'clients', {'id': client.id}))
@@ -236,6 +253,7 @@ class DatabaseStorage(Storage):
             if hasattr(alias, self.getVar(f)):
                 data[f] = getattr(alias, self.getVar(f))
 
+        self._fit('aliases', data)
         self.console.debug('Storage: setClientAlias data %s' % data)
         if alias.id:
             self.query(QueryBuilder(self.db).UpdateQuery(data, 'aliases', {'id':alias.id}))
@@ -256,8 +274,9 @@ class DatabaseStorage(Storage):
         if hasattr(alias, 'id') and alias.id > 0:
             query = QueryBuilder(self.db).SelectQuery('*', 'aliases', {'id': alias.id}, None, 1)
         elif hasattr(alias, 'alias') and hasattr(alias, 'clientId'):
-            query = QueryBuilder(self.db).SelectQuery('*', 'aliases', {'alias': alias.alias,
-                                                                       'client_id': alias.clientId}, None, 1)
+            # look for the alias as setClientAlias() stored it
+            where = self._fit('aliases', {'alias': alias.alias, 'client_id': alias.clientId})
+            query = QueryBuilder(self.db).SelectQuery('*', 'aliases', where, None, 1)
         else:
             raise KeyError('no alias found matching %s' % alias)
 
@@ -408,7 +427,9 @@ class DatabaseStorage(Storage):
                   'keyword', 'client_id', 'data')
 
         data = {'id': penalty.id} if penalty.id else {}
-        if penalty.keyword and not re.match(r'^[a-z0-9]+$', penalty.keyword, re.I):
+        if penalty.keyword and (len(penalty.keyword) > self.MAX_KEYWORD_LENGTH or
+                                not re.match(r'^[a-z0-9]+$', penalty.keyword, re.I)):
+            # not a keyword but the text of a reason
             penalty.keyword = ''
 
         if isinstance(penalty.reason, bytes):
@@ -418,6 +439,12 @@ class DatabaseStorage(Storage):
         for f in fields:
             if hasattr(penalty, self.getVar(f)):
                 data[f] = getattr(penalty, self.getVar(f))
+
+        self._fit('penalties', data)
+        for f in ('duration', 'time_expire'):
+            # -1 (permanent) is kept; a later end than the columns can hold becomes the latest one they can (2038)
+            if isinstance(data.get(f), (int, float)):
+                data[f] = min(data[f], self.MAX_INTEGER)
 
         self.console.debug('Storage: setClientPenalty data %s' % data)
 
@@ -586,6 +613,18 @@ class DatabaseStorage(Storage):
         """
         raise NotImplementedError
 
+    def _fit(self, table, data):
+        """
+        Shorten the free text values which are longer than their column (see MAX_LENGTHS).
+        :param table: The table the values are for
+        :param data: The values as a dict of column names (changed in place)
+        :return: The given dict
+        """
+        for column, length in self.MAX_LENGTHS.get(table, {}).items():
+            if isinstance(data.get(column), str):
+                data[column] = data[column][:length]
+        return data
+
     def widen_password_column(self):
         """
         Make sure clients.password can hold salted password hashes: B3 used to create it as VARCHAR(32) (for
@@ -675,12 +714,15 @@ class DatabaseStorage(Storage):
     def query(self, query, bindata=None):
         """
         Execute a query on the storage layer.
+        When the connection turns out to be lost it is dropped, so the next query opens a new one, and a query which
+        only reads is executed once more (a write is not: it may have been executed before the connection was lost).
         :param query: The query to execute.
         :param bindata: Data to bind to the given query.
         :raise Exception: If the query cannot be evaluated.
         """
         # use existing connection or create a new one
-        connection = self.getConnection()
+        with self._connectLock:
+            connection = self.getConnection()
         if not connection:
             raise Exception('lost connection with the storage layer during query')
 
@@ -696,7 +738,37 @@ class DatabaseStorage(Storage):
         except Exception as e:
             # log so we can inspect the issue and raise again
             self.console.error('Query failed [%s] %r: %s', query, bindata, e)
-            raise e
+            if not self._connectionLost(connection, e):
+                raise e
+            if self.db is connection:
+                self._dropConnection()
+            if getattr(self._retrying, 'active', False) or not self._reRead.match(query):
+                raise e
+            self.console.info('Lost connection with the database: reconnecting')
+            self._retrying.active = True
+            try:
+                return self.query(query, bindata)
+            finally:
+                self._retrying.active = False
+
+    def _connectionLost(self, connection, error):
+        """
+        Tell whether a query failed because the connection with the storage layer is gone.
+        :param connection: The connection the query was sent on
+        :param error: The exception raised by the driver
+        """
+        # another thread may have replaced (or dropped) the connection in the meantime
+        return self.db is not connection or not self.status()
+
+    def _dropConnection(self):
+        """
+        Forget a dead connection.
+        """
+        try:
+            self.shutdown()
+        except Exception as e:
+            self.console.debug('Could not close the lost database connection: %s', e)
+        self.db = None
 
     @contextmanager
     def query2(self, query, bindata=None):
@@ -732,7 +804,8 @@ class DatabaseStorage(Storage):
         # use existing connection or create a new one
         # duplicate code of query() method which is needed not to spam the database
         # with useless connection attempts (one for each query in the SQL file)
-        connection = self.getConnection()
+        with self._connectLock:
+            connection = self.getConnection()
         if not connection:
             raise Exception('lost connection with the storage layer during query')
 

@@ -50,7 +50,7 @@ class Test_DatabaseStorage(unittest.TestCase):
         mock_storage = Mock(spec=MysqlStorage)
         mock_storage.getClient = MysqlStorage.getClient
         mock_storage.db = None
-        mock_storage.query = Mock(return_value=None)
+        mock_storage.query = Mock(side_effect=Exception('lost connection with the storage layer during query'))
         mock_storage.console = Mock()
         mock_storage.console.config = Mock()
         mock_storage.console.config.get = Mock(return_value="123,myname,100")
@@ -63,9 +63,11 @@ class Test_DatabaseStorage(unittest.TestCase):
         self.assertEqual("myname", c1.name)
         self.assertEqual(100, c1._tempLevel)
         
+        # not a KeyError: callers take it for an unknown player and create a new client
         mock_storage.console.config.has_option = Mock(return_value=False)
-        self.assertRaises(KeyError, mock_storage.getClient, mock_storage, Client())
-
+        with self.assertRaises(Exception) as cm:
+            mock_storage.getClient(mock_storage, Client())
+        self.assertNotIsInstance(cm.exception, KeyError)
 
     def test_getConnection_mysql(self):
         # mock the pymysql module so we can test in an environement which does not have this module installed
@@ -103,6 +105,66 @@ class Test_DatabaseStorage(unittest.TestCase):
             assert storage.shutdown.called, "expecting MysqlStorage.shutdown to be called"
             assert console_mock.critical.called, "expecting console_mock.critical to be called"
             self.assertIn("Missing MySQL database tables", console_mock.critical.call_args[0][0])
+
+    def test_mysql_lost_connection(self):
+        # GIVEN a fake pymysql: like the real one, a connection whose server went away looks open until a query fails
+        class FakeCursor(object):
+            description = [('id',)]
+            lastrowid = 0
+
+            def __init__(self, connection):
+                self.connection = connection
+                self.rows = []
+                self.rowcount = 0
+
+            def execute(self, query, bindata=None):
+                if self.connection.gone:
+                    self.connection.open = False
+                    raise Exception(2013, 'Lost connection to MySQL server during query')
+                executed.append(query)
+                self.rows = [(7,)] if query == 'SELECT id FROM clients' else []
+                self.rowcount = len(self.rows)
+
+            def fetchone(self):
+                return self.rows.pop(0) if self.rows else None
+
+            def close(self):
+                pass
+
+        class FakeConnection(object):
+            open = True
+
+            def __init__(self, **kwargs):
+                self.gone = always_gone[0]
+                connections.append(self)
+
+            def cursor(self):
+                return FakeCursor(self)
+
+            def close(self):
+                self.open = False
+
+        always_gone, connections, executed = [False], [], []
+        dsn = "mysql://someuser:somepasswd@somehost/somedbname"
+        with patch.dict('sys.modules', {'pymysql': Mock(connect=FakeConnection)}):
+            storage = MysqlStorage(dsn, splitDSN(dsn), Mock())
+            when(storage).getTables().thenReturn(B3_DEFAULT_TABLES)
+            storage.connect()
+            # WHEN the server closes the connection THEN a read is executed again on a new one
+            connections[-1].gone = True
+            self.assertEqual(7, storage.query('SELECT id FROM clients').getValue('id'))
+            self.assertEqual(2, len(connections))
+            # a write is not, but the next query works
+            connections[-1].gone = True
+            self.assertRaises(Exception, storage.query, 'DELETE FROM clients')
+            self.assertEqual(2, len(connections))
+            self.assertNotIn('DELETE FROM clients', executed)
+            self.assertEqual(7, storage.query('SELECT id FROM clients').getValue('id'))
+            self.assertEqual(3, len(connections))
+            # a server which never answers is tried once more, not forever
+            connections[-1].gone = always_gone[0] = True
+            self.assertRaises(Exception, storage.query, 'SELECT id FROM clients')
+            self.assertEqual(4, len(connections))
 
     @unittest.skipUnless(B3_SQL_FILE_AVAILABLE, "B3 SQL script not found @ %s" % b3.getAbsolutePath("@b3/sql/b3.sql"))
     def test_b3_sql_file_parsing(self):

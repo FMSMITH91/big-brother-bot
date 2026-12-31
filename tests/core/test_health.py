@@ -81,6 +81,15 @@ class Test_document(HealthCase):
         self.health.last_read_at = time.time() - 300
         self.assertFalse(self.read()['game_log']['ok'])
 
+    def test_events_not_read_for_a_game_without_a_log(self):
+        self.console.readsGameLog.return_value = False
+        self.health.state = 'running'
+        self.assertEqual("the game server's events are not being read", self.read()['reason'])
+        from b3.parsers.chiv import ChivParser
+        from b3.parser import Parser
+        self.assertFalse(object.__new__(ChivParser).readsGameLog())
+        self.assertTrue(object.__new__(type('LogParser', (Parser,), {})).readsGameLog())
+
     def test_bad_rcon_password(self):
         self.health.state = 'running'
         self.health.record_read()

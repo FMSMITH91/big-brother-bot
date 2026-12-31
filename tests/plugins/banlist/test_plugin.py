@@ -28,6 +28,8 @@ import os
 import shutil
 import tempfile
 import threading
+import time
+import urllib.error
 
 from unittest.mock import Mock, patch
 from mockito import when, unstub
@@ -269,3 +271,71 @@ class Test_download_limits(BanlistPluginTestCase):
             result = self.banlist.updateFromUrl()
         self.assertEqual('timed out', result)
         self.assertEqual(banlist_module.DOWNLOAD_TIMEOUT, open_mock.call_args[1].get('timeout'))
+
+
+class Test_message(BanlistPluginTestCase):
+
+    def test_message_is_said(self):
+        # the message contains the player name: as a raw rcon command it would let players run commands
+        self.load_plugin(r"""
+            <configuration plugin="banlist">
+                <ip_banlist>
+                    <name>ip list</name>
+                    <file>%s</file>
+                    <message>$name is banned</message>
+                </ip_banlist>
+                <guid_whitelist>
+                    <name>guid whitelist</name>
+                    <file>%s</file>
+                    <message>$name is welcome</message>
+                </guid_whitelist>
+            </configuration>
+        """ % (self.write_file('ip.txt', '11.22.33.44\n'), self.write_file('guid.txt', 'BILL\n')))
+        self.console.write = Mock()
+        self.console.say = Mock()
+        for name, guid in (('map q3dm1', 'JOE'), ('quit', 'BILL')):
+            client = Mock(cid='1', id=1, ip='11.22.33.44', guid=guid, pbid='', maxLevel=0)
+            client.name = name
+            self.p.checkClient(client)
+        self.assertEqual(['map q3dm1 is banned', 'quit is welcome'], [c[0][0] for c in self.console.say.call_args_list])
+        self.assertFalse(self.console.write.called)
+
+
+class Test_old_file(BanlistPluginTestCase):
+
+    def load(self, url):
+        self.file = self.write_file('ip.txt', '11.22.33.44\n')
+        os.utime(self.file, (time.time() - 7200,) * 2)
+        return self.load_plugin(r"""
+            <configuration plugin="banlist">
+                <ip_banlist>
+                    <name>ip list</name>
+                    <file>%s</file>
+                    <url>%s</url>
+                </ip_banlist>
+            </configuration>
+        """ % (self.file, url))
+
+    def assert_still_used(self):
+        self.assertEqual(1, len(self.p._banlists))
+        # it will be updated by the hourly crontab
+        self.assertIn(id(self.p._banlists[0]._cronTab), self.console.cron._tabs)
+        joe = Mock(cid='1', id=1, ip='11.22.33.44', guid='JOE', pbid='', maxLevel=0)
+        self.p.checkClient(joe)
+        self.assertTrue(joe.kick.called)
+
+    def test_failed_update_keeps_the_existing_file(self):
+        self.load('http://127.0.0.1:1/ip.txt')
+        self.assert_still_used()
+
+    def test_invalid_url_keeps_the_existing_file(self):
+        self.load('not an url')
+        self.assert_still_used()
+
+    def test_not_modified_refreshes_the_file_time(self):
+        self.load('http://127.0.0.1:1/ip.txt')
+        error = urllib.error.HTTPError('http://127.0.0.1:1/ip.txt', 304, 'Not Modified', {}, None)
+        with patch('urllib.request.OpenerDirector.open', side_effect=error):
+            self.assertIs(True, self.p._banlists[0].updateFromUrl())
+        self.assertLess(time.time() - os.stat(self.file).st_mtime, 60)
+        self.assert_still_used()

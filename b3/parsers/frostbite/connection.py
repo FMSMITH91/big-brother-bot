@@ -27,8 +27,17 @@ __version__ = '2.1'
 
 debug = True
 
+import select
 import socket
+import time
 import b3.parsers.frostbite.protocol as protocol
+
+
+# seconds to wait for the game server to accept a connection or to answer a command
+SOCKET_TIMEOUT = 10
+# seconds without any packet before asking the game server for a sign of life, then before giving up on the connection
+IDLE_PROBE = 50
+IDLE_LIMIT = IDLE_PROBE + SOCKET_TIMEOUT
 
 
 class FrostbiteException(Exception):
@@ -63,6 +72,8 @@ class FrostbiteConnection(object):
 
     _serverSocket = None
     _receiveBuffer = None
+    _lastReceived = 0
+    _probed = False
     _host = None
     _port = None
     _password = None
@@ -80,15 +91,31 @@ class FrostbiteConnection(object):
         self._port = port
         self._password = password
         
-        try:
-            self._connect()
-            self._auth()
-        except socket.error as detail:
-            raise FrostbiteNetworkException('cannot create FrostbiteConnection: %s'% detail)
+        self._open()
    
     def __del__(self):
         self.close()
    
+    def _open(self):
+        """
+        Connect and log in. No half-open connection is left behind on failure.
+        """
+        self._connect()
+        try:
+            self._auth()
+        except Exception:
+            self._drop()
+            raise
+
+    def _drop(self):
+        """
+        Close the socket without a word to the server: the connection is dead or out of sync.
+        """
+        sock, self._serverSocket = self._serverSocket, None
+        self._receiveBuffer = b''
+        if sock is not None:
+            sock.close()
+
     def _connect(self):
         """
         Establish the connection with the Frostbite server.
@@ -97,8 +124,13 @@ class FrostbiteConnection(object):
             self.console.debug('opening FrostbiteConnection socket')
             self._receiveBuffer = b''
             self._serverSocket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+            # without a timeout a server which vanishes would block the calling thread (and the rcon lock) for good
+            self._serverSocket.settimeout(SOCKET_TIMEOUT)
             self._serverSocket.connect((self._host, self._port))
+            self._lastReceived = time.monotonic()
+            self._probed = False
         except Exception as err:
+            self._drop()
             raise FrostbiteException(err)
     
     def close(self):
@@ -109,9 +141,9 @@ class FrostbiteConnection(object):
             self.console.debug('closing FrostbiteConnection socket')
             try:
                 self.sendRequest('quit')
-            except: pass
-            self._serverSocket.close()
-            self._serverSocket = None
+            except Exception:
+                pass
+            self._drop()
 
     def sendRequest(self, *command):
         """
@@ -121,9 +153,8 @@ class FrostbiteConnection(object):
             return None
         if self._serverSocket is None:
             self.console.info("sendRequest: reconnecting...")
-            self._connect()
-            self._auth()
-            
+            self._open()
+
         if len(command) == 1 and type(command[0]) == tuple:
             words = command[0]
         else:
@@ -136,6 +167,8 @@ class FrostbiteConnection(object):
             self._serverSocket.sendall(request)
             [response, self._receiveBuffer] = protocol.receivePacket(self._serverSocket, self._receiveBuffer)
         except socket.error as detail:
+            # a late response would be taken for the response of the next command
+            self._drop()
             raise FrostbiteNetworkException(detail)
         
         if response is None:
@@ -184,60 +217,59 @@ class FrostbiteConnection(object):
         if response[0] != "OK":
             raise FrostbiteCommandFailedError(response)
 
-    def readEvent(self):
+    def readEvent(self, timeout=1):
         """
-        Wait event from the server.
+        Wait for an event from the server.
+        :param timeout: The number of seconds to wait
+        :return: The words of the event, or None if there was none in the given time.
         """
-        packet = None
-        timeout_counter = 0
-        while packet is None:
-            try:
-                if self._serverSocket is None:
-                    self.console.info("readEvent: reconnecting...")
-                    self._connect()
-                    self._auth()
-                    self.subscribeToEvents()
-                [tmppacket, self._receiveBuffer] = protocol.receivePacket(self._serverSocket, self._receiveBuffer)
-                [isFromServer, isResponse, sequence, words] = protocol.DecodePacket(tmppacket)
-                if isFromServer and not isResponse:
-                    packet = tmppacket
-                else:
-                    self.console.verbose2('received a packet which is not an event: %s' % [isFromServer, isResponse,
-                                                                                           sequence, words,])
-            except socket.timeout:
-                timeout_counter += 1
-                self.console.verbose2('timeout %s' % timeout_counter)
-                if timeout_counter >= 5:
-                    self.console.verbose2('checking connection...')
-                    request = protocol.EncodeClientRequest(['eventsEnabled','true'])
-                    self.printPacket(protocol.DecodePacket(request))
-                    self._serverSocket.sendall(request)
-                    timeout_counter = 0
-            except socket.error as detail:
-                raise FrostbiteNetworkException('readEvent: %r'% detail)
+        if self._serverSocket is None:
+            raise FrostbiteNetworkException('readEvent: not connected')
 
+        deadline = time.monotonic() + timeout
         try:
-            [isFromServer, isResponse, sequence, words] = protocol.DecodePacket(packet)
-            self.printPacket(protocol.DecodePacket(packet))
-        except:
-            raise FrostbiteException('readEvent: failed to decodePacket {%r}' % packet)
-        
-        # If this was a command from the server, we should respond to it
-        # For now, we always respond with an "OK"
-        if isResponse:
-            self.console.debug('received an unexpected response packet from server, ignoring: %r' % packet)
-            return self.readEvent()
-        else:
-            response = protocol.EncodePacket(True, True, sequence, ["OK"])
-            self.printPacket(protocol.DecodePacket(response))
-            
-            try:
-                self._serverSocket.sendall(response)
-            except socket.error as detail:
-                self.console.warning("in readEvent while sending response OK to server : %s" % detail)
-                
-            return words
-            
+            while True:
+                while protocol.containsCompletePacket(self._receiveBuffer):
+                    [packet, self._receiveBuffer] = protocol.receivePacket(self._serverSocket, self._receiveBuffer)
+                    decodedPacket = protocol.DecodePacket(packet)
+                    self.printPacket(decodedPacket)
+                    [isFromServer, isResponse, sequence, words] = decodedPacket
+                    if isFromServer and not isResponse:
+                        # this is a command from the server, we should respond to it
+                        # For now, we always respond with an "OK"
+                        response = protocol.EncodePacket(True, True, sequence, ["OK"])
+                        self.printPacket(protocol.DecodePacket(response))
+                        self._serverSocket.sendall(response)
+                        return words
+                    self.console.verbose2('received a packet which is not an event: %s' % decodedPacket)
+
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or not select.select([self._serverSocket], [], [], remaining)[0]:
+                    self._checkIdle()
+                    return None
+                data = self._serverSocket.recv(4096)
+                if not data:
+                    raise socket.error('no data received: remote end unexpectedly closed socket')
+                self._receiveBuffer += data
+                self._lastReceived = time.monotonic()
+                self._probed = False
+        except Exception as err:
+            # network error or undecodable data
+            self._drop()
+            raise FrostbiteNetworkException('readEvent: %r' % err)
+
+    def _checkIdle(self):
+        """
+        Make sure that the server is still there when it has been quiet for a while.
+        """
+        idle = time.monotonic() - self._lastReceived
+        if idle >= IDLE_LIMIT:
+            raise socket.timeout('nothing received for %d seconds' % idle)
+        if idle >= IDLE_PROBE and not self._probed:
+            self.console.verbose2('checking connection...')
+            self._probed = True
+            self._serverSocket.sendall(protocol.EncodeClientRequest(['eventsEnabled', 'true']))
+
     def printPacket(self, packet):
         """
         Display contents of packet in user-friendly format, useful for debugging purposes.

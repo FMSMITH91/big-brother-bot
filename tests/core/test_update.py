@@ -252,5 +252,77 @@ class TestCheckUpdate (unittest.TestCase):
     #     self.assertIn("Could not check updates", update.checkUpdate('1.0', showErrormsg=True))
 
 
+class TestDBUpdate(unittest.TestCase):
+
+    def test_invalid_configuration_is_explained(self):
+        import os
+        import tempfile
+        fd, path = tempfile.mkstemp(suffix='.ini')
+        self.addCleanup(os.remove, path)
+        with os.fdopen(fd, 'w') as f:
+            f.write('[b3]\nparser: cod\n')  # no database
+        with self.assertRaises(SystemExit) as cm:
+            update.DBUpdate(path)
+        self.assertIn('configuration file not valid', str(cm.exception))
+
+    def run_scripts(self, **database):
+        """
+        Run the update on a fake MySQL storage described by its tables, column lengths and Guest group.
+        """
+        class Cursor(object):
+            def __init__(self, value):
+                self.value = value
+                self.EOF = value is None
+
+            def getValue(self, name):
+                return self.value
+
+            def close(self):
+                pass
+
+        class Storage(object):
+            protocol = 'mysql'
+            scripts = []
+
+            def getTables(self):
+                return database['tables']
+
+            def query(self, query, bindata=None):
+                if 'information_schema' in query:
+                    return Cursor(database[bindata[0]])
+                return Cursor(0 if database['guest'] else None)
+
+            def queryFromFile(self, path):
+                self.scripts.append(path.split('b3-update-')[1])
+
+        storage = Storage()
+        storage.scripts = []
+        updater = update.DBUpdate.__new__(update.DBUpdate)
+        updater.config = type('Config', (), {'get': lambda self, *args: 'mysql://b3:password@localhost/b3'})()
+        with patch.object(update, 'getStorage', return_value=storage), patch.object(update, 'sleep'), \
+                patch.object(update, 'clearscreen'), patch('builtins.input'), patch('builtins.print'):
+            self.assertRaises(SystemExit, updater.run)
+        return storage.scripts
+
+    def test_only_the_scripts_a_mysql_database_needs(self):
+        tables = ['aliases', 'clients', 'groups', 'penalties']
+        # created by the current b3.sql: 1.6.0 used to convert its tables back to the 3 byte "utf8"
+        self.assertEqual(['1.10.0.sql'],
+                         self.run_scripts(tables=tables + ['ipaliases', 'data'], guid=36, login=255, guest=True))
+        # B3 1.8.1
+        self.assertEqual(['1.9.0.sql', '1.10.0.sql'],
+                         self.run_scripts(tables=tables + ['ipaliases', 'data'], guid=36, login=16, guest=True))
+        # B3 1.2
+        self.assertEqual(['1.3.0.sql', '1.6.0.sql', '1.7.0.sql', '1.8.1.sql', '1.9.0.sql', '1.10.0.sql'],
+                         self.run_scripts(tables=tables, guid=32, login=16, guest=False))
+
+    def test_no_script_converts_to_3_byte_utf8(self):
+        import glob
+        import b3
+        for path in glob.glob(b3.getAbsolutePath('@b3/sql/mysql/b3-update-*.sql')):
+            with open(path) as f:
+                self.assertNotRegex(f.read(), r'(?i)CONVERT TO CHARACTER SET utf8\b', path)
+
+
 if __name__ == '__main__':
     unittest.main()

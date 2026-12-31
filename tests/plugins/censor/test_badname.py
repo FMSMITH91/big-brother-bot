@@ -62,3 +62,13 @@ class Test_Censor_badname(Detection_TestCase):
         self.assert_name_is_penalized('ass')
         self.assert_name_is_penalized('dumb ass!')
         self.assert_name_is_penalized('what an ass')
+
+
+    def test_disabled_plugin_does_not_penalize(self):
+        # the check scheduled after a first penalty runs whatever the plugin state is
+        self.p._badNames = []
+        self.p._add_bad_name(rulename='ass', word='ass')
+        self.p.disable()
+        self.assert_name_is_not_penalized('ass')
+        self.p.enable()
+        self.assert_name_is_penalized('ass')

@@ -100,28 +100,10 @@ class FtpytailPlugin(b3.plugin.Plugin):
         """
         Load plugin configuration.
         """
-        # These values go in b3 xml, so check them first
-        try:
-            self._use_windows_cache_fix = self.console.config.getboolean('server', 'use_windows_cache_fix')
-            self.debug('loaded server/use_windows_cache_fix: %s' % self._use_windows_cache_fix)
-        except NoOptionError:
-            self.debug('could not find server/use_windows_cache_fix in B3 config file, '
-                       'using default: %s' % self._use_windows_cache_fix)
-        except ValueError as e:
-            self.error('could not load server/use_windows_cache_fix config value from B3 config file: %s' % e)
-            self.debug('using default value (%s) for use_windows_cache_fix' % self._use_windows_cache_fix)
-
-        if self._use_windows_cache_fix:
-
-            try:
-                self._cache_refresh_delay = self.console.config.getint('server', 'cache_refresh_delay')
-                self.debug('loaded server/cache_refresh_delay: %s' % self._cache_refresh_delay)
-            except NoOptionError:
-                self.debug('could not find server/cache_refresh_delay in B3 config file, '
-                         'using default: %s' % self._cache_refresh_delay)
-            except ValueError as e:
-                self.error('could not load server/cache_refresh_delay config value from B3 config file: %s' % e)
-                self.debug('using default value (%s) for server/cache_refresh_delay' % self._cache_refresh_delay)
+        self._use_windows_cache_fix = self._get_cache_setting('use_windows_cache_fix', 'getboolean',
+                                                              FtpytailPlugin._use_windows_cache_fix)
+        self._cache_refresh_delay = self._get_cache_setting('cache_refresh_delay', 'getint',
+                                                            FtpytailPlugin._cache_refresh_delay)
 
         # see if ftpytail has a config file before trying to load the rest of the values
         if self.config is None:
@@ -180,6 +162,31 @@ class FtpytailPlugin(b3.plugin.Plugin):
         self.info("until %s consecutive errors are met, the bot will wait for %s seconds (short_delay), "
                   "then it will wait for %s seconds (long_delay)" % (self._maxConsecutiveConnFailure,
                                                                      self._short_delay, self._long_delay))
+
+    def _get_cache_setting(self, option, getter, default):
+        """
+        Read a windows cache fix setting from the [settings] section of the plugin config file or, for old setups,
+        from the [server] section of the B3 main config file.
+        :param option: The option name
+        :param getter: The name of the config method reading the value with the proper type
+        :param default: The value to use when the option is missing (or not valid) in both files
+        """
+        for config, section in ((self.config, 'settings'), (self.console.config, 'server')):
+            if config is None:
+                continue
+            try:
+                value = getattr(config, getter)(section, option)
+                if getter == 'getint' and value < 0:
+                    raise ValueError('%s cannot be negative' % option)
+            except NoOptionError:
+                continue
+            except ValueError as e:
+                self.error('could not load %s/%s config value: %s' % (section, option, e))
+                continue
+            self.debug('loaded %s/%s: %s' % (section, option, value))
+            return value
+        self.debug('could not find a valid %s value, using default: %s' % (option, default))
+        return default
 
     def init_thread(self, ftpfiledsn):
         self.ftpconfig = functions.splitDSN(ftpfiledsn)
@@ -244,9 +251,14 @@ class FtpytailPlugin(b3.plugin.Plugin):
                         
                 if self._use_windows_cache_fix:
                     time.sleep(self._cache_refresh_delay)
-                    ftp.retrbinary('RETR ' + os.path.basename(self.url_path),
-                                   force_windows_cache_reload, 1,
-                                   rest=self._remoteFileOffset)
+                    try:
+                        ftp.retrbinary('RETR ' + os.path.basename(self.url_path),
+                                       force_windows_cache_reload, 1,
+                                       rest=self._remoteFileOffset)
+                    except (ftplib.error_perm, ftplib.error_temp) as e:
+                        # i.e: the file was rotated and the server refuses an offset beyond its end. The size check
+                        # below handles it: failing here would repeat the same request forever
+                        self.debug('could not refresh the server cache: %s' % e)
                     
                 remotesize = ftp.size(os.path.basename(self.url_path))
                 if remotesize < self._remoteFileOffset:
@@ -264,14 +276,16 @@ class FtpytailPlugin(b3.plugin.Plugin):
                                    handle_download,
                                    rest=self._remoteFileOffset)
 
+                    # unpause first: unpause() moves to the end of the local file, so B3 would never parse
+                    # what has been written before (the lines logged while the connection was lost)
+                    if self.console._paused:
+                        self.console.unpause()
+                        self.debug('unpausing')
+
                     if self.buffer:
                         self.file.write(self.buffer)
                         self.buffer = None
                         self.file.flush()
-
-                    if self.console._paused:
-                        self.console.unpause()
-                        self.debug('unpausing')
 
             except ftplib.all_errors as e:
                 self.debug(str(e))

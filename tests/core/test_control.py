@@ -9,6 +9,7 @@ import socket
 import stat
 import sys
 import tempfile
+import time
 import shutil
 import unittest
 from unittest.mock import patch
@@ -181,6 +182,37 @@ class Test_server(B3TestCase):
             reply = self.call({'cmd': 'ping'})
         self.assertEqual('forbidden', reply['error'])
         self.assertEqual('forbidden', self.feed()[0]['error'])
+
+    def test_refused_client_still_sending_gets_the_answer(self):
+        # B3 used to answer and close at once: the client got a broken pipe instead of the answer
+        def send(first, rest):
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(s.close)
+            s.settimeout(10)
+            s.connect(self.path)
+            s.sendall(first)
+            time.sleep(0.3)
+            s.sendall(rest)
+            return json.loads(s.makefile().readline())
+        with patch('b3.control.peer_uid', return_value=os.getuid() + 1):
+            self.assertEqual('forbidden', send(b'{"cmd": ', b'"ping"}\n')['error'])
+        self.assertEqual('too_large', send(b'a' * (MAX_REQUEST + 1), b'a' * 20000 + b'\n')['error'])
+
+    def test_refused_client_which_sends_nothing(self):
+        with patch('b3.control.peer_uid', return_value=os.getuid() + 1), patch('b3.control.TIMEOUT', 0.3):
+            self.assertEqual('forbidden', self.call(None, raw=b'')['error'])
+
+    def test_refused_client_which_never_stops(self):
+        with patch('b3.control.MAX_DISCARD', 8192), patch.object(self.console, 'bot') as bot:
+            s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.addCleanup(s.close)
+            s.settimeout(10)
+            s.connect(self.path)
+            with self.assertRaises(OSError):
+                for _ in range(10000):
+                    s.sendall(b'a' * 4096)
+            self.assertTrue(self.call({'cmd': 'ping'})['ok'])  # B3 serves the next client
+        self.assertTrue(bot.called)
 
     def test_oversized_request(self):
         reply = self.call(None, raw=b'{"cmd": "ping", "pad": "' + b'a' * (MAX_REQUEST + 10) + b'"}\n')

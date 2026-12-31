@@ -186,7 +186,10 @@ class Health(object):
         if self.state != 'running':
             reason = {'starting': 'B3 is starting', 'stopped': 'B3 is stopped'}.get(self.state, self.state)
         elif not reading:
-            reason = 'the game log is not being read'
+            if self.console.readsGameLog():
+                reason = 'the game log is not being read'
+            else:
+                reason = "the game server's events are not being read"
         elif self.rcon_ok is False:
             reason = 'RCON: %s' % self.rcon_last_error
         elif database is False:

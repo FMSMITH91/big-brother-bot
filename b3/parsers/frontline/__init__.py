@@ -22,7 +22,6 @@
 #                                                                     #
 # ################################################################### #
 
-import asyncore
 import b3
 import b3.cron
 import b3.events
@@ -32,11 +31,12 @@ import re
 import sys
 import time
 
-from b3.clients import Client
 from b3.decorators import GameEventRouter
 from b3.functions import prefixText
 from b3.lib.sourcelib import SourceQuery
 from b3.parser import Parser
+from b3.parsers.identity import find_by_name
+from b3.parsers.identity import stored_client
 from configparser import NoOptionError
 
 __author__ = 'Courgette'
@@ -107,10 +107,12 @@ class FrontlineParser(b3.parser.Parser):
         self.bot('Start listening...')
         while self.working:
             # While we are working, connect to the Frontline server
+            self.runTick(reading=bool(not self._paused and self._serverConnection and self._serverConnection.authed))
             if self._paused:
                 if not self._pauseNotice:
                     self.bot('PAUSED - not parsing any lines: B3 will be out of sync')
                     self._pauseNotice = True
+                time.sleep(.5)
             else:
                 if self._serverConnection is None:
                     self.bot('connecting to Frontline server %s:%s with user %s...', self._rconIp, self._rconPort,
@@ -128,16 +130,14 @@ class FrontlineParser(b3.parser.Parser):
                     # setup Rcon
                     self.output.set_frontline_client(self._serverConnection)
 
-                self._nbConsecutiveConnFailure = 0
-
-                while self.working and not self._paused \
-                        and (self._serverConnection.connected or not self._serverConnection.authed):
-                    asyncore.loop(timeout=3, use_poll=True, count=1)
+                self._serverConnection.poll(timeout=3)
 
         self.bot('Stop listening...')
 
         with self.exiting:
-            self._serverConnection.close()
+            self.stopHealth(self.exitcode)
+            if self._serverConnection:
+                self._serverConnection.close()
             if self.exitcode:
                 sys.exit(self.exitcode)
 
@@ -183,7 +183,15 @@ class FrontlineParser(b3.parser.Parser):
         Return a already connected client by searching the clients guid index or create a new client.
         This method can return None.
         """
+        client = self.clients.getByGUID(guid)
+        if client and client.cid != cid:
+            # the same player came back under another id
+            client.disconnect()
         client = self.clients.getByCID(cid)
+        if client and client.guid != guid:
+            # this id is now used by somebody else
+            client.disconnect()
+            client = None
         if client is None:
             client = self.clients.newClient(cid, guid=guid, name=name, team=b3.TEAM_UNKNOWN)
             client.last_update_time = time.time()
@@ -268,19 +276,18 @@ class FrontlineParser(b3.parser.Parser):
         """
         self.verbose2("Playerlist : %r" % data)
         lines = data.split('\n')
-        match = re.match(r"PlayerList: "
-                         r"Map=(?P<map>.+) "
+        match = re.match(r"Map=(?P<map>.+) "
                          r"Time=(?P<remaining_time>(-1|\d+)) "
                          r"Players=(?P<players>\d+)/(?P<total_slots>\d+) "
-                         r"Tickets=(?P<tickets>,\d+) "
+                         r"Tickets=(?P<tickets>-?\d+(?:,-?\d+)*) "
                          r"Round=(?P<current_round>\d+)/(?P<total_rounds>\d+)", lines[0])
         if match:
             self.game.mapName = match.group('map')
-            self.game.sv_maxclients = match.group('total_slots')
+            self.game.sv_maxclients = int(match.group('total_slots'))
             self.game.rounds = int(match.group('current_round'))
             self.game.g_maxrounds = int(match.group('total_rounds'))
             self.game.remaining_time = int(match.group('remaining_time'))
-            self.game.tickets = int(match.group('tickets'))
+            self.game.tickets = [int(x) for x in match.group('tickets').split(',')]
 
         self.sync()
 
@@ -294,8 +301,12 @@ class FrontlineParser(b3.parser.Parser):
                 if 'ProfileID' not in pdata:
                     self.debug("no ProfileID found")
                     continue
-                if pdata['ProfileID'] == 0:
-                    self.debug("ProfileID is 0")
+                if pdata['ProfileID'].strip() in ('', '0'):
+                    self.debug("ProfileID not known yet")
+                    # whoever we knew under this id has left
+                    previous = self.clients.getByCID(pdata['ID'])
+                    if previous:
+                        previous.disconnect()
                     continue
                 self.debug("player: %r", pdata)
                 client = self.getClientOrCreate(pdata['ID'], pdata['ProfileID'], pdata['Name'])
@@ -323,7 +334,7 @@ class FrontlineParser(b3.parser.Parser):
 
     @ger.gameEvent(r'^CHAT: PlayerName="(?P<playerName>[^"]+)" Channel="(?P<channel>[^"]+)" Message="(?P<text>.*)"$')
     def onServerChat(self, playerName, channel, text):
-        client = self.clients.getByExactName(playerName)
+        client = find_by_name(self, playerName)
         if client is None:
             self.debug("could not find client")
             return
@@ -338,7 +349,7 @@ class FrontlineParser(b3.parser.Parser):
     def onPunkbusterGUID(self, pbid, cid, ip, port, name):
         client = self.clients.getByCID(cid)
         if client:
-            client.pbid(pbid)
+            client.pbid = pbid
             client.ip = ip
             client.save()
 
@@ -347,7 +358,7 @@ class FrontlineParser(b3.parser.Parser):
         client = self.clients.getByCID(cid)
         if client:
             if pbid:
-                client.pbid(pbid)
+                client.pbid = pbid
             client.ip = ip
             client.save()
 
@@ -359,7 +370,7 @@ class FrontlineParser(b3.parser.Parser):
         """
         # we are using storage instead of self.clients because the
         # player might already have been kick
-        client = self.storage.getClient(Client(guid=guid))
+        client = stored_client(self, guid)
         if client:
             self.saybig("%s added to server banlist" % client.name)
         else:
@@ -373,7 +384,7 @@ class FrontlineParser(b3.parser.Parser):
         UnBanned Player: PlayerName="" PlayerID=-1 ProfileID=1561500 Hash=
         """
         # we are using storage instead of self.clients because the player cannot be connected
-        client = self.storage.getClient(Client(guid=guid))
+        client = stored_client(self, guid)
         if client:
             self.saybig("%s removed from server banlist" % client.name)
         else:
@@ -671,7 +682,7 @@ class FrontlineParser(b3.parser.Parser):
         for c in clients:
             try:
                 pings[c.cid] = int(c.data['Ping'])
-            except AttributeError:
+            except (AttributeError, KeyError, TypeError, ValueError):
                 pass
         return pings
 

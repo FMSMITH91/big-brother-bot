@@ -40,6 +40,7 @@ from b3.config import CfgConfigParser
 from b3.fake import FakeClient
 from b3.parsers.insurgency import InsurgencyParser
 from b3.plugins.admin import AdminPlugin
+from tests.core.parsers.source_log_checks import SourceLogChecks
 from tests.core.parsers.source_rcon_injection import RconInjectionChecks
 from b3 import __file__ as b3_module__file__
 
@@ -505,3 +506,7 @@ class Test_rcon_injection_and_tempban_duration(RconInjectionChecks, InsurgencyTe
         InsurgencyTestCase.setUp(self)
         self.parser.msgPrefix = "[Pre]"
         self.player = Client(console=self.parser, cid="2", name="courgette", guid="STEAM_1:0:1111111")
+
+
+class Test_identities_status_and_maps(SourceLogChecks, InsurgencyTestCase):
+    pass

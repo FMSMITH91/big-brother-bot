@@ -23,6 +23,7 @@
 # ################################################################### #
 
 import logging
+import queue
 import re
 import unittest
 
@@ -427,6 +428,112 @@ class Test_run_when_connection_cannot_be_established(AbstractParser_TestCase):
             self.parser.working = True
             self.parser.run()  # must not raise AttributeError: 'NoneType' object has no attribute 'close'
         self.assertIsNone(self.parser._serverConnection)
+
+
+class Test_ban_is_announced(AbstractParser_TestCase):
+
+    def setUp(self):
+        conf = XmlConfigParser()
+        conf.loadFromString("<configuration/>")
+        self.parser = ConcretegameParser(conf)
+        self.parser.PunkBuster = None
+        self.parser.write = Mock(return_value=[])
+        self.parser.say = Mock()
+        self.parser.queueEvent = Mock()
+        self.joe = Mock(spec=Client, cid='Joe', guid='EA_JOE', id=5, exactName='Joe')
+        self.joe.name = 'Joe'
+        self.admin = Mock(spec=Client, cid='Bob', exactName='Bob')
+        self.admin.name = 'Bob'
+
+    def assert_banned_and_announced(self):
+        self.parser.write.assert_called_once_with(('banList.add', 'guid', 'EA_JOE', 'perm', 'cheating'))
+        self.assertTrue(self.parser.say.called)
+        self.assertTrue(self.admin.message.called)
+        event = self.parser.queueEvent.call_args[0][0]
+        self.assertEqual(self.parser.getEventID('EVT_CLIENT_BAN'), event.type)
+        self.assertEqual({'reason': 'cheating', 'admin': self.admin}, event.data)
+
+    def test_connected_player(self):
+        self.parser.ban(self.joe, 'cheating', self.admin)
+        self.assert_banned_and_announced()
+
+    def test_player_not_connected(self):
+        self.joe.cid = None
+        self.parser.ban(self.joe, 'cheating', self.admin)
+        self.assert_banned_and_announced()
+
+    def test_guid(self):
+        self.parser.ban('EA_JOE', 'cheating')
+        self.parser.write.assert_called_once_with(('banList.add', 'guid', 'EA_JOE', 'perm', 'cheating'))
+        self.assertFalse(self.parser.queueEvent.called)
+
+
+class Test_sayqueuelistenerworker(AbstractParser_TestCase):
+
+    def test_message_refused_by_the_server_does_not_stop_the_next_ones(self):
+        conf = XmlConfigParser()
+        conf.loadFromString("<configuration/>")
+        self.parser = ConcretegameParser(conf)
+        self.parser.sayqueue = queue.Queue()
+        said = []
+
+        def write(cmd):
+            if 'too long' in cmd[1]:
+                raise CommandFailedError(['TooLongMessage'])
+            said.append(cmd)
+            self.parser.working = False
+        self.parser.write = write
+        self.parser.say('too long')
+        self.parser.say('hello')
+        # WHEN
+        self.parser.working = True
+        self.parser.sayqueuelistenerworker()
+        # THEN
+        self.assertEqual(1, len(said))
+        self.assertIn('hello', said[0][1])
+
+
+class Test_getMapsSoundingLike(AbstractParser_TestCase):
+
+    def setUp(self):
+        conf = XmlConfigParser()
+        conf.loadFromString("<configuration/>")
+        self.parser = ConcretegameParser(conf)
+        names = {'Levels/MP_001': 'Panama Canal', 'Levels/MP_003': 'Laguna Alta', 'Levels/MP_009': 'Laguna Preza',
+                 'Levels/MP_012': 'Port Valdez'}
+        self.parser.getSupportedMaps = Mock(return_value=list(names))
+        self.parser.getEasyName = names.get
+
+    def test_one_partial_match_gives_the_level_name(self):
+        self.assertEqual(['Levels/MP_012'], self.parser.getMapsSoundingLike('Valdez'))
+
+    def test_several_partial_matches_give_suggestions(self):
+        self.assertEqual({'Laguna Alta', 'Laguna Preza'}, set(self.parser.getMapsSoundingLike('Laguna')))
+
+
+class Test_write_updates_the_health_file(AbstractParser_TestCase):
+
+    def setUp(self):
+        conf = XmlConfigParser()
+        conf.loadFromString("<configuration/>")
+        self.parser = ConcretegameParser(conf)
+        self.parser.output = Mock()
+        self.parser.health = Mock()
+
+    def test_command_answered_without_data(self):
+        self.parser.output.write.return_value = []
+        self.parser.write(('admin.say', 'hi', 'all'))
+        self.parser.health.record_rcon.assert_called_once_with(reply='OK')
+
+    def test_command_refused(self):
+        self.parser.output.write.side_effect = CommandFailedError(['PlayerNotFound'])
+        self.assertRaises(CommandFailedError, self.parser.write, ('admin.killPlayer', 'Joe'))
+        self.parser.health.record_rcon.assert_called_once_with(reply='OK')
+
+    def test_no_response(self):
+        self.parser.output.write.return_value = None
+        self.parser.write(('serverInfo',))
+        self.parser.health.record_rcon.assert_called_once_with(error='no response')
 
 
 class Test_client_sequence_numbers(unittest.TestCase):

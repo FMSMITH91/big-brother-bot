@@ -56,12 +56,19 @@ class Rcon(object):
             return
         self.console.bot('RCON > %s' % repr(cmd))
         response = None
+        health = getattr(self.console, 'health', None)
         try:
             response = self.battleye_server.command(cmd)
+            if health and response is not None:  # None: a command sent without waiting for its response
+                health.record_rcon(reply=response or 'ok')
             self.console.bot('RCON < %s' % repr(response))
         except CommandTimeoutError as err:
+            if health:
+                health.record_rcon(error=err)
             self.console.error("RCON # %s" % err)
         except CommandError as err:
+            if health:
+                health.record_rcon(error=err)
             self.console.error("RCON ERROR : %s" % err, exc_info=err)
         return response
         

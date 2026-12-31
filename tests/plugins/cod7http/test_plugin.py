@@ -33,7 +33,7 @@ from b3.plugins.cod7http import Cod7HttpPlugin
 from tests import B3TestCase
 
 
-class Test_processData(B3TestCase):
+class Cod7HttpTestCase(B3TestCase):
 
     def setUp(self):
         B3TestCase.setUp(self)
@@ -48,6 +48,9 @@ class Test_processData(B3TestCase):
         patcher = patch('b3.plugins.cod7http.time.sleep')
         patcher.start()
         self.addCleanup(patcher.stop)
+
+
+class Test_processData(Cod7HttpTestCase):
 
     def run_with_errors(self, *errors):
         """
@@ -87,3 +90,39 @@ class Test_processData(B3TestCase):
         self.assertEqual(3, len(calls))
         # the successful download was written to the local log
         self.assertTrue(os.path.isfile(self.p.locallog))
+
+
+class Test_incomplete_last_line(Cod7HttpTestCase):
+
+    def local_log(self, *chunks):
+        """
+        return what is written after the restart message when the remote log is successively each of the chunks
+        """
+        chunks = list(chunks)
+
+        def urlopen(request):
+            response = Mock()
+            response.read.return_value = chunks.pop(0)
+            response.info.return_value = {}
+            if not chunks:
+                self.console.working = False
+            return response
+
+        with patch('b3.plugins.cod7http.urllib.request.urlopen', side_effect=urlopen):
+            self.p.processData()
+        with open(self.p.locallog, 'rb') as f:
+            return f.read().partition(b'restarted writing the log file\r\n\r\n')[2]
+
+    def test_line_received_in_two_parts(self):
+        start = b'1 J;1;0;bob\r\n'
+        help_, register = b'2 say;1;0;bob;!help\r\n', b'3 say;1;0;bob;!register\r\n'
+        self.assertEqual(help_ + register, self.local_log(start, start + help_ + register[:9],
+                                                          start + help_ + register, start + help_ + register))
+
+    def test_nothing_but_an_incomplete_line(self):
+        start = b'1 J;1;0;bob\r\n'
+        self.assertEqual(b'2 say;hi\r\n', self.local_log(start, start + b'2 sa', start + b'2 say;h',
+                                                         start + b'2 say;hi\r\n'))
+
+    def test_first_chunk_without_a_complete_line(self):
+        self.assertEqual(b'1 J;1;0;bob\r\n', self.local_log(b'1 J;1', b'1 J;1;0;bob\r\n', b'1 J;1;0;bob\r\n'))

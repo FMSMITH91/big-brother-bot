@@ -43,12 +43,17 @@ try:
 except ImportError:
     pass
 
+import http.client
 import json
 import re
 import sys
 import time
 
 from b3.functions import getCmd
+
+
+REQUEST_TIMEOUT = 10              # seconds: B3 handles no other event while waiting for a translation
+MAX_REPLY_SIZE = 256 * 1024       # max size (in bytes) of a translation service reply
 
 
 class TranslatorPlugin(b3.plugin.Plugin):
@@ -230,8 +235,9 @@ class TranslatorPlugin(b3.plugin.Plugin):
     def str_sanitize(s):
         """
         Sanitize the given string.
-        Will remove color codes, XML tags and substitute unprintable characters with their alphabetical representation.
+        Will remove color codes, XML tags, control characters and substitute unprintable characters with their alphabetical representation.
         """
+        s = re.sub(r'[\x00-\x1f\x7f-\x9f\u2028\u2029]+', ' ', s)
         return re.sub('\\^[0-9]', '', re.sub(r'<[^>]*>', '', s)).replace('ß', 'ss').replace('ü', 'ue').\
                replace('ö', 'oe').replace('ä', 'ae').replace('à', 'a').replace('è', 'e').replace('é', 'e').\
                replace('ì', 'i').replace('ò', 'o').replace('ù', 'u').replace('ç', 'c').replace('€', 'euro').\
@@ -263,11 +269,36 @@ class TranslatorPlugin(b3.plugin.Plugin):
         return '\n'.join(ret)
 
     def translate(self, text, from_lang="auto", to_lang="en-EN"):
-        """translate text, return the result as a string"""
+        """translate text, return the result as a string (None if it could not be translated)"""
         self.debug('attempting to translate message -> %s : %s' % (to_lang, text))
-        if self.settings.get('service') == 'libretranslate':
-            return self.translate_libretranslate(text, from_lang, to_lang)
+        try:
+            if self.settings.get('service') == 'libretranslate':
+                return self.translate_libretranslate(text, from_lang, to_lang)
+            return self.translate_google(text, from_lang, to_lang)
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, http.client.HTTPException) as e:
+            # OSError: network errors and timeouts (requests exceptions included). Others: unexpected reply
+            self.warning('could not translate message: %s: %s', e.__class__.__name__, e)
+            return None
 
+    @staticmethod
+    def read_reply(blocks):
+        """
+        Return the content of a reply given its blocks, limiting its size and the total time spent on it.
+        :param blocks: An iterable over the blocks of bytes
+        :raise ValueError: If the reply is too big or too slow
+        """
+        deadline = time.monotonic() + REQUEST_TIMEOUT
+        content = b''
+        for block in blocks:
+            content += block
+            if len(content) > MAX_REPLY_SIZE:
+                raise ValueError('reply bigger than %s bytes' % MAX_REPLY_SIZE)
+            if time.monotonic() > deadline:
+                raise ValueError('reply not received within %s seconds' % REQUEST_TIMEOUT)
+        return content
+
+    def translate_google(self, text, from_lang="auto", to_lang="en-EN"):
+        """Translate text with Google Translate"""
         url = 'https://translate.googleapis.com/translate_a/single?'
 
         params = []
@@ -285,8 +316,10 @@ class TranslatorPlugin(b3.plugin.Plugin):
         request = urllib.request.Request(url)
         browser = "Mozilla/5.0 (X11; Linux x86_64; rv:45.0) Gecko/20100101 Firefox/45.0"
         request.add_header('User-Agent', browser)
-        response = urllib.request.urlopen(request)
-        rtn = json.loads(response.read().decode('utf8'))
+        with urllib.request.urlopen(request, timeout=REQUEST_TIMEOUT) as response:
+            # read1: at most one read on the socket, so the deadline is checked even if the server is slow
+            content = self.read_reply(iter(lambda: response.read1(65536), b''))
+        rtn = json.loads(content.decode('utf8'))
         self.verbose('translation done and received, sanitizing...')
 
         # formatting the string
@@ -308,8 +341,12 @@ class TranslatorPlugin(b3.plugin.Plugin):
         data = {'q': text, 'source': from_lang.split('-')[0], 'target': to_lang.split('-')[0], 'format': 'text'}
         if self.settings.get('libretranslate_api_key'):
             data['api_key'] = self.settings['libretranslate_api_key']
-        response = requests.post(self.settings['libretranslate_url'] + '/translate', json=data, timeout=10)
-        rtn = response.json()
+        response = requests.post(self.settings['libretranslate_url'] + '/translate', json=data,
+                                 timeout=REQUEST_TIMEOUT, stream=True)
+        try:
+            rtn = json.loads(self.read_reply(response.iter_content(8192)).decode('utf8'))
+        finally:
+            response.close()
         if response.status_code != 200 or 'translatedText' not in rtn:
             self.debug('could not translate message (%s): %s' % (text, rtn.get('error', response.status_code)))
             return None

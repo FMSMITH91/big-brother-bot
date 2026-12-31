@@ -31,6 +31,7 @@ import b3.events
 import b3.functions
 
 from b3.parsers.frostbite.abstractParser import AbstractParser
+from b3.parsers.frostbite.connection import FrostbiteCommandFailedError
 from b3.parsers.frostbite.util import PlayerInfoBlock
 
 SAY_LINE_MAX_LENGTH = 100
@@ -439,8 +440,8 @@ class MohParser(AbstractParser):
         self.write(self.getCommand('tempban', guid=client.guid, duration=duration*60, reason=reason[:80]))
         self.write(('banList.list',))
         ## also kick as the MoH server seems not to enforce all bans correctly
-        self.write(self.getCommand('kick', cid=client.cid, reason=reason[:80]))
-        
+        self._kickBanned(client, reason)
+
         if not silent and fullreason != '':
             self.say(fullreason)
 
@@ -456,49 +457,21 @@ class MohParser(AbstractParser):
         :param admin: The admin who performed the ban
         :param silent: Whether or not to announce this ban
         """
-        self.debug('BAN : client: %s, reason: %s', client, reason)
-        if isinstance(client, b3.clients.Client):
-            self.write(self.getCommand('ban', guid=client.guid, reason=reason[:80]))
-            try:
-                self.write(self.getCommand('kick', cid=client.cid, reason=reason[:80]))
-            except:
-                pass
-            return
+        AbstractParser.ban(self, client, reason, admin, silent)
+        if not isinstance(client, str):
+            self._kickBanned(client, reason)
 
-        if admin:
-            variables = self.getMessageVariables(client=client, reason=reason, admin=admin)
-            reason = self.getMessage('banned_by', variables)
-        else:
-            variables = self.getMessageVariables(client=client, reason=reason)
-            reason = self.getMessage('banned', variables)
-
-        reason = self.stripColors(reason)
-
+    def _kickBanned(self, client, reason):
+        """
+        Kick a player who has just been banned, as the MoH server seems not to enforce all bans correctly.
+        """
         if client.cid is None:
-            # ban by ip, this happens when we !permban @xx a player that is not connected
-            self.debug('EFFECTIVE BAN : %s', self.getCommand('banByIp', ip=client.ip, reason=reason[:80]))
-            self.write(self.getCommand('banByIp', ip=client.ip, reason=reason[:80]))
-            if admin:
-                admin.message('Banned: %s (@%s). '
-                              'His last ip (%s) has been added to banlist' % (client.exactName, client.id, client.ip))
-        else:
-            # ban by cid
-            self.debug('EFFECTIVE BAN : %s',self.getCommand('ban', guid=client.guid, reason=reason[:80]))
-            self.write(('banList.list',))
-            self.write(self.getCommand('ban', cid=client.cid, reason=reason[:80]))
-            self.write(('banList.list',))
-            self.write(self.getCommand('kick', cid=client.cid, reason=reason[:80]))
-            if admin:
-                admin.message('Banned: %s (@%s) has been added to banlist' % (client.exactName, client.id))
-
-        if self.PunkBuster:
-            self.PunkBuster.banGUID(client, reason)
-        
-        if not silent:
-            self.say(reason)
-        
-        self.queueEvent(self.getEvent('EVT_CLIENT_BAN', {'reason': reason, 'admin': admin}, client))
-
+            # banned while not connected
+            return
+        try:
+            self.write(self.getCommand('kick', cid=client.cid, reason=self.stripColors(reason)[:80]))
+        except FrostbiteCommandFailedError as err:
+            self.debug('could not kick %s, probably gone already: %s' % (client.cid, err))
 
     def rotateMap(self):
         """
