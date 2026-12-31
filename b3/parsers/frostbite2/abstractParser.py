@@ -1789,10 +1789,11 @@ def patch_b3_clients():
         This take a line off the queue and displays it
         then pause for 'message_delay' seconds.
         """
-        while self.messagequeue and not self.messagequeue.empty():
+        messagequeue = self.messagequeue  # set to None by disconnect()
+        while messagequeue and not messagequeue.empty():
             if not self.connected:
                 break
-            msg = self.messagequeue.get()
+            msg = messagequeue.get()
             if msg:
                 self.console.message(self, msg)
                 if self.connected:
@@ -1801,13 +1802,17 @@ def patch_b3_clients():
     ## override the Client.message() method at runtime
     def frostbiteClientMessageMethod(self, msg):
         if msg and len(msg.strip())>0:
+            if not self.connected:
+                self.console.verbose('%s has left: message dropped' % self.name)
+                return
             # do we have a queue?
-            if not hasattr(self, 'messagequeue'):
-                self.messagequeue = queue.Queue()
+            messagequeue = getattr(self, 'messagequeue', None)
+            if messagequeue is None:
+                messagequeue = self.messagequeue = queue.Queue()
             # fill the queue
             text = self.console.stripColors(self.console.msgPrefix + ' [pm] ' + msg)
             for line in self.console.getWrap(text):
-                self.messagequeue.put(line)
+                messagequeue.put(line)
             # create a thread that executes the worker and pushes out the queue
             if not hasattr(self, 'messagehandler') or not self.messagehandler.is_alive():
                 self.messagehandler = threading.Thread(target=self.messagequeueworker, name="%s_messagehandler" % self)
