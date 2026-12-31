@@ -282,7 +282,7 @@ class PoweradminhfPlugin(b3.plugin.Plugin):
         <on/off> - switch autobalancer on or off
         """
         if data and data.lower() in ('on', 'off'):
-            self.console.write('admin SetAutoBalance %s' % 'true' if data.lower() == 'on' else 'false')
+            self.console.write('admin SetAutoBalance %s' % ('true' if data.lower() == 'on' else 'false'))
         else:
             client.message('invalid or missing data, try !help paautobalance')
 
@@ -304,7 +304,7 @@ class PoweradminhfPlugin(b3.plugin.Plugin):
         Setting teambalancer on will warn players that make teams unbalanced.
         """
         if not data:
-            client.message("team balancing is %s" % 'on' if self._enableTeamBalancer else 'off')
+            client.message("team balancing is %s" % ('on' if self._enableTeamBalancer else 'off'))
         else:
             if data.lower() in ('on', 'off'):
                 if data.lower() == 'off':
@@ -487,12 +487,6 @@ class MatchManager(object):
         except KeyError:
             pass
     
-    def yellToClient(self, message, duration, client):
-        """
-        We need this to bypass the message queue managed by the HF parser.
-        """
-        self.console.write(('admin.yell', message, duration, 'player', client.cid))
-
     def _checkIfEveryoneIsReady(self):
         self.console.debug('checking if all players are ready')
         isAllPlayersReady = True
@@ -502,7 +496,7 @@ class MatchManager(object):
             self.plugin.debug('is %s ready ? %s' % (c.cid, isReady))
             if isReady is False:
                 waitingForPlayers.append(c)
-                self.yellToClient('we are waiting for you. type !ready', 10000, c)
+                c.message('we are waiting for you. type !ready')
                 isAllPlayersReady = False
     
         if 0 < len(waitingForPlayers) <= 6:
@@ -528,7 +522,7 @@ class MatchManager(object):
     def _countDown(self):
         self.plugin.debug('countdown: %s' % self.countDown)
         if self.countDown > 0:
-            self.console.write(('admin.yell', 'MATCH STARTING IN %s' % self.countDown, 900, 'all'))
+            self.console.saybig('MATCH STARTING IN %s' % self.countDown)
             self.countDown -= 1
             if self.running:
                 self.timer = threading.Timer(1.0, self._countDown)
@@ -536,9 +530,9 @@ class MatchManager(object):
                 self.timer.start()
         else:    
             # make sure to have a brief big text
-            self.console.write(('admin.yell', 'FIGHT !!!', 6000, 'all'))
+            self.console.saybig('FIGHT !!!')
             self.console.say('Match started. GL & HF')
-            self.console.write(('admin.restartMap',))
+            self.console.write('admin RestartMap')
             self.stop()
 
     def cmd_ready(self, data, client, cmd=None): 
@@ -552,10 +546,8 @@ class MatchManager(object):
             wasReady = client.var(self.plugin, 'ready', False).value
             if wasReady:
                 client.setvar(self.plugin, 'ready', False)
-                self.yellToClient('You are not ready anymore', 3000, client)
                 client.message('You are not ready anymore')
             else:
                 client.setvar(self.plugin, 'ready', True)
-                self.yellToClient('You are now ready', 3000, client)
                 client.message('You are now ready')
             self._checkIfEveryoneIsReady()
