@@ -1573,10 +1573,13 @@ class AdminPlugin(b3.plugin.Plugin):
     @staticmethod
     def isIdentified(client):
         """
-        Return True if B3 knows who the client is (authenticated, with a guid): only such a client may have its groups
-        or mask level changed and saved.
+        Return True if B3 knows who the client is: only such a client may have its groups or mask level changed and
+        saved. A connected client must be authenticated. A client who is not connected (no slot number: looked up with
+        @id) is identified by his database record.
         """
-        return bool(client and client.authed and client.guid)
+        if not client or not client.guid:
+            return False
+        return bool(client.authed or (client.cid is None and client.id))
 
     def refuseUnidentified(self, sclient, client):
         """

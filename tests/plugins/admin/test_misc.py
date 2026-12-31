@@ -280,3 +280,44 @@ class Test_command_arguments(Admin_functional_test):
         self.joe.says('!mask guest')
         self.assertEqual(['Cannot mask as Guest: choose a group of level 1 or higher'], self.joe.message_history)
         self.assertEqual(2, self.joe.maskLevel)
+
+
+class Test_offline_target(Admin_functional_test):
+    """
+    Groups and mask levels of a player who is not connected (@id): his database record says who he is, there is nothing
+    to authenticate. Refused since 2.0.0, so an offline admin could not be demoted.
+    """
+
+    def setUp(self):
+        Admin_functional_test.setUp(self)
+        self.init()
+        from b3.fake import FakeClient
+        self.boss = FakeClient(self.console, name='Boss', guid='bossguid0001', groupBits=128)
+        self.boss.connects('0')
+        gone = FakeClient(self.console, name='Gone', guid='goneguid0001')
+        gone.connects('1')
+        self.gone_id = gone.id
+        gone.disconnects()
+
+    def row(self):
+        return self.console.storage.query('SELECT group_bits, mask_level, guid FROM clients WHERE id = %s',
+                                          (self.gone_id,)).getRow()
+
+    def test_promote_and_demote(self):
+        self.boss.says('!putgroup @%s mod' % self.gone_id)
+        self.assertEqual(8, self.row()['group_bits'])
+        self.boss.says('!ungroup @%s mod' % self.gone_id)
+        self.assertEqual(0, self.row()['group_bits'])
+
+    def test_mask(self):
+        self.boss.says('!mask reg @%s' % self.gone_id)
+        self.assertEqual(2, self.row()['mask_level'])
+        self.boss.says('!unmask @%s' % self.gone_id)
+        self.assertEqual(0, self.row()['mask_level'])
+
+    def test_connected_but_not_authenticated_is_still_refused(self):
+        from b3.clients import Client
+        anon = Client(console=self.console, cid='5', name='Anon', id=self.gone_id, guid='goneguid0001')
+        self.assertFalse(self.p.isIdentified(anon))
+        self.assertFalse(self.p.isIdentified(Client(console=self.console, name='NoRecord', guid='goneguid0001')))
+        self.assertFalse(self.p.isIdentified(Client(console=self.console, name='NoGuid', id=self.gone_id)))
