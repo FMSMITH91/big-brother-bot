@@ -1,6 +1,5 @@
 # -*- coding: utf-8 -*-
 
-import hashlib
 import logging
 import socket
 import threading
@@ -19,6 +18,7 @@ from b3.parsers.frostbite.rcon import Rcon
 
 PASSWORD = 'secret'
 SALT = bytes.fromhex('A1B2C3D4')
+LOGIN_HASH = '4CE7428E6862A6C8307BB1D49044F8B2'  # what the protocol expects for them: MD5 of the salt and the password
 
 
 class FakeGameServer(object):
@@ -63,7 +63,7 @@ class FakeGameServer(object):
             if words == ['login.hashed']:
                 response = ['OK', SALT.hex().upper()]
             elif words[0] == 'login.hashed':
-                logged_in = words[1] == hashlib.md5(SALT + PASSWORD.encode()).hexdigest().upper()
+                logged_in = words[1] == LOGIN_HASH
                 response = ['OK'] if logged_in else ['InvalidPasswordHash']
             elif words[0] == 'quit':
                 response = ['OK']
