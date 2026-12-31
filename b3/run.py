@@ -29,6 +29,8 @@ import b3
 import b3.config
 import b3.exitcodes
 import os
+import signal
+import subprocess
 import sys
 import argparse
 from . import pkg_handler
@@ -66,13 +68,38 @@ def run_autorestart(args=None):
     """
     restart_num = 0
     command = autorestart_command(args)
+    child = None
+    stop = False
 
-    while True:
+    def forward(signum, frame):
+        # the signal is sent to this process only (kill, docker stop): B3 must stop too
+        nonlocal stop
+        stop = True
+        if child is not None and child.poll() is None:
+            child.terminate()
+
+    try:
+        signal.signal(signal.SIGTERM, forward)
+    except ValueError:
+        pass  # not in the main thread
+
+    while not stop:
 
         try:
 
-            import subprocess
-            status = subprocess.call(command)
+            with subprocess.Popen(command) as child:
+                try:
+                    if stop:  # asked to stop while B3 was being started
+                        child.terminate()
+                    status = child.wait()
+                except BaseException:
+                    child.kill()  # as subprocess.call does
+                    raise
+
+            if stop:
+                sys.stdout.write('TERM signal received: B3 stopped (status %s)\n' % status)
+                sys.stdout.flush()
+                break
 
             sys.stdout.write('Exited with status: %s ... ' % status)
             sys.stdout.flush()
@@ -155,6 +182,20 @@ def offer_setup_wizard(reason, config=None):
     return True
 
 
+def find_config():
+    """
+    Return the path of the first configuration file found in the usual places, or None.
+    """
+    for p in ('b3.%s', 'conf/b3.%s', 'b3/conf/b3.%s',
+              os.path.join(HOMEDIR, 'b3.%s'), os.path.join(HOMEDIR, 'conf', 'b3.%s'),
+              os.path.join(HOMEDIR, 'b3', 'conf', 'b3.%s'), '@b3/conf/b3.%s'):
+        for e in ('ini', 'cfg', 'xml'):
+            path = b3.getAbsolutePath(p % e, True)
+            if os.path.isfile(path):
+                return path
+    return None
+
+
 def run(options):
     """
     Run B3 in console.
@@ -171,19 +212,11 @@ def run(options):
                 printexit = True
                 console_exit('ERROR: configuration file not found (%s).\n%s' % (config, config_help()), b3.exitcodes.CONFIG)
         else:
-            config = None
-            for p in ('b3.%s', 'conf/b3.%s', 'b3/conf/b3.%s',
-                      os.path.join(HOMEDIR, 'b3.%s'), os.path.join(HOMEDIR, 'conf', 'b3.%s'),
-                      os.path.join(HOMEDIR, 'b3', 'conf', 'b3.%s'), '@b3/conf/b3.%s'):
-                for e in ('ini', 'cfg', 'xml'):
-                    path = b3.getAbsolutePath(p % e, True)
-                    if os.path.isfile(path):
-                        print("Using configuration file: %s" % path)
-                        config = path
-                        sleep(3)
-                        break
-
-            if not config:
+            config = find_config()
+            if config:
+                print("Using configuration file: %s" % config)
+                sleep(3)
+            else:
                 printexit = True
                 if offer_setup_wizard('B3 could not find a configuration file.'):
                     raise SystemExit(0)

@@ -108,6 +108,7 @@ class Client(object):
     # PUB
     authed = False
     authorizing = False
+    _authFailed = False  # the last auth() ended with an error: Parser.runTick() calls it again
     bot = False
     cid = None
     connected = True
@@ -596,6 +597,8 @@ class Client(object):
             newName = name.strip()
 
         if self._name == newName:
+            if newName and self.cid not in ('-1', 'Server'):
+                self._exactName = name + '^7'  # the colours may have changed: no new alias nor event for that
             if self.console:
                 self.console.verbose2('Aborted making alias for cid %s: name is the same' % self.cid)
             return
@@ -934,48 +937,60 @@ class Client(object):
         """
         if not self.authed and self.guid and not self.authorizing:
             self.authorizing = True
+            self._authFailed = False
 
-            name = self.name
-            ip = self.ip
+            name, exactName, ip = self.name, self._exactName, self.ip
             try:
-                inStorage = self.console.storage.getClient(self)
-            except KeyError as msg:
-                self.console.debug('Client not found %s: %s', self.guid, msg)
-                inStorage = False
+                return self._auth(name, exactName, ip)
             except Exception as e:
-                self.console.error('Auth self.console.storage.getClient(client) - %s\n%s', e,
+                # most likely the database: the player is not authenticated (nor his bans checked), a later call to
+                # auth() can try again with what the game server said about him
+                self.console.error('Could not authenticate client [%s] %s: %s\n%s', self.cid, name, e,
                                    traceback.extract_tb(sys.exc_info()[2]))
-                self.authorizing = False
+                self.authed = False
+                self._authFailed = True
+                self._name, self._exactName, self._ip = name, exactName, ip
                 return False
-
-            if inStorage:
-                self.console.bot('Client found in storage %s: welcome back %s', str(self.id), self.name)
-                self.lastVisit = self.timeEdit
-            else:
-                self.console.bot('Client not found in the storage %s: create new', str(self.guid))
-
-            self.connections = int(self.connections) + 1
-            self.name = name
-            self.ip = ip
-            self.save()
-            self.authed = True
-
-            self.console.debug('Client authorized: [%s] %s - %s', self.cid, self.name, self.guid)
-
-            # check for bans
-            if self.numBans > 0:
-                ban = self.lastBan
-                if ban:
-                    self.reBan(ban)
-                    self.authorizing = False
-                    return False
-
-            self.refreshLevel()
-            self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
-            self.authorizing = False
-            return self.authed
+            finally:
+                self.authorizing = False
         else:
             return False
+
+    def _auth(self, name, exactName, ip):
+        """
+        Load the client from the storage (or create it) and check his bans. Raises if the storage fails.
+        """
+        try:
+            inStorage = self.console.storage.getClient(self)
+        except KeyError as msg:
+            self.console.debug('Client not found %s: %s', self.guid, msg)
+            inStorage = False
+
+        if inStorage:
+            self.console.bot('Client found in storage %s: welcome back %s', str(self.id), self.name)
+            self.lastVisit = self.timeEdit
+        else:
+            self.console.bot('Client not found in the storage %s: create new', str(self.guid))
+
+        self.connections = int(self.connections) + 1
+        self.name = name
+        self._exactName = exactName  # as the game server wrote it: the parsers match chat lines with it
+        self.ip = ip
+        self.save()
+        self.authed = True
+
+        self.console.debug('Client authorized: [%s] %s - %s', self.cid, self.name, self.guid)
+
+        # check for bans
+        if self.numBans > 0:
+            ban = self.lastBan
+            if ban:
+                self.reBan(ban)
+                return False
+
+        self.refreshLevel()
+        self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
+        return self.authed
 
     def __str__(self):
         return "Client<@%s:%s|%s:\"%s\":%s>" % (self.id, self.guid, self.pbid, self.name, self.cid)
@@ -1591,7 +1606,8 @@ class Clients(dict):
         """
         storage = self.console.storage
         pattern = '%' + self.escape_like(name) + '%'
-        query = "SELECT * FROM clients WHERE name LIKE %s ESCAPE '" + self.LIKE_ESCAPE + "' ORDER BY time_edit DESC LIMIT 5"
+        # LOWER: LIKE is case-sensitive on PostgreSQL only
+        query = "SELECT * FROM clients WHERE LOWER(name) LIKE LOWER(%s) ESCAPE '" + self.LIKE_ESCAPE + "' ORDER BY time_edit DESC LIMIT 5"
         clients = []
         cursor = storage.query(query, (pattern,))
         try:
@@ -1740,17 +1756,28 @@ class Clients(dict):
     def sync(self):
         """
         Synchronize the clients list.
+
+        A parser sets emptySyncIsReliable to True when its sync() returns None for "the server did not answer" and {}
+        for "nobody is there". The clients are then dropped on {}, or the next player on a slot would be taken for the
+        previous one. Without it an empty list may only mean that the server did not answer (i.e. while it changes
+        map), so it drops nobody. By default it is True for the parsers which have a _queryPlayerList() method.
         """
+        before = dict(self.items())
         mlist = self.console.sync()
-        if mlist is None:
-            # some parsers return None when the server could not be queried: keep the current list rather than
-            # crashing (and rather than dropping every connected client)
+        reliable = getattr(self.console, 'emptySyncIsReliable', hasattr(self.console, '_queryPlayerList'))
+        if mlist is None or not mlist and not reliable:
+            # the server could not be queried: keep the current list rather than dropping every connected client
             return
-        # remove existing clients
-        self.clear()
-        # add list of matching clients
-        for cid, c in mlist.items():
-            self[cid] = c
+        # querying the server takes time: players may have joined or left (see newClient and disconnect) meanwhile
+        with self.newClientLock:
+            for cid, c in before.items():
+                if not c.hide and cid not in mlist and self.get(cid) is c:
+                    del self[cid]
+            for cid, c in mlist.items():
+                current = self.get(cid)
+                if c.connected and (current is None or current is before.get(cid)):
+                    self[cid] = c
+            self.resetIndex()
 
     def authorizeClients(self):
         """
@@ -1770,5 +1797,10 @@ class Clients(dict):
         Authorize the online clients.
         Must not be called directly: always use authorize_clients().
         """
-        self.console.authorizeClients()
-        self._authorizing = False
+        try:
+            self.console.authorizeClients()
+        except Exception as e:
+            self.console.error('Could not authorize the connected clients: %s\n%s', e,
+                               traceback.extract_tb(sys.exc_info()[2]))
+        finally:
+            self._authorizing = False

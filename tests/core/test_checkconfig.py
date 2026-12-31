@@ -79,6 +79,11 @@ class Test_check_config(CheckConfigCase):
             self.assertIn('missing configuration value', problems[0])
             self.assertIn(line.split(':')[0], problems[0])
 
+    def test_port_is_optional_for_bf3_only(self):
+        text = GOOD.replace('port: 27960\n', '')
+        self.assertEqual(['missing configuration value server::port'], check_config(self.write(text)))
+        self.assertEqual([], check_config(self.write(text.replace('parser: et', 'parser: bf3'))))
+
     def test_control_socket_path(self):
         self.assertEqual([], check_config(self.write(GOOD.replace('[server]', 'control_socket: @conf/b3.sock\n[server]'))))
         long = '/' + 'x' * 120 + '/b3.sock'
