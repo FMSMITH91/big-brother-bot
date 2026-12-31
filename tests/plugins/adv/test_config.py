@@ -23,6 +23,7 @@
 # ################################################################### #
 
 from unittest.mock import patch
+from b3.plugins.adv import AdvPlugin
 from tests.plugins.adv import AdvTestCase
 
 
@@ -114,7 +115,7 @@ class Test_config(AdvTestCase):
         self.init_plugin("""<configuration plugin="adv" />""")
         self.assertEqual(4, self.p._feedmaxitems)
         # WHEN the config is reloaded (!advload)
-        with patch('feedparser.parse', return_value={'bozo': 0, 'entries': []}):
+        with patch.object(AdvPlugin, '_parse_feed', return_value={'bozo': 0, 'entries': []}):
             self.p.onLoadConfig()
             self.p.onLoadConfig()
         # THEN
@@ -129,6 +130,6 @@ class Test_config(AdvTestCase):
             </configuration>
         """)
         self.assertEqual(2, self.p._feedmaxitems)
-        with patch('feedparser.parse', return_value={'bozo': 0, 'entries': []}):
+        with patch.object(AdvPlugin, '_parse_feed', return_value={'bozo': 0, 'entries': []}):
             self.p.onLoadConfig()
         self.assertEqual(2, self.p._feedmaxitems)
