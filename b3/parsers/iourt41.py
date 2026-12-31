@@ -439,7 +439,8 @@ class Iourt41Parser(AbstractParser):
 
         data = dict()
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         data['cid'] = player_id
         return data
@@ -502,9 +503,7 @@ class Iourt41Parser(AbstractParser):
                 for k, v in bclient.items():
                     if hasattr(client, 'gear') and k == 'gear' and client.gear != v:
                         self.queueEvent(b3.events.Event(self.getEventID('EVT_CLIENT_GEAR_CHANGE'), v, client))
-                    if not k.startswith('_') and k not in ('login', 'password', 'groupBits', 'maskLevel',
-                                                           'autoLogin', 'greeting'):
-                        setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 if self.PunkBuster:

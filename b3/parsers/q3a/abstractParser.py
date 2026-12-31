@@ -233,6 +233,27 @@ class AbstractParser(b3.parser.Parser):
             data = str(action) + ': ' + str(data)
             self.queueEvent(self.getEvent('EVT_UNKNOWN', data=data, client=client, target=target))
 
+    # SECURITY: players add any key they like to their userinfo ("setu groupBits 128"), so B3 copies only these onto the
+    # Client. This is an allow-list on purpose: Client also has groupBits, id, hide, authed, kick()...
+    _userinfoAttributes = frozenset(('name', 'ip', 'port', 'team', 'gear', 'cl_guid', 'guid', 'pbid'))
+
+    # keys dropped when an infostring is parsed: B3 sets them itself, from cl_guid. (A game which writes the guid in its
+    # own log lines overrides this.)
+    _userinfoIgnored = frozenset(('guid', 'pbid'))
+
+    def userinfoAttributes(self, bclient):
+        """
+        Return the entries of a parsed userinfo which may be stored on a Client.
+        """
+        return {k: v for k, v in bclient.items() if k in self._userinfoAttributes}
+
+    def updateClientFromUserinfo(self, client, bclient):
+        """
+        Update a connected client from a parsed userinfo.
+        """
+        for k, v in self.userinfoAttributes(bclient).items():
+            setattr(client, k, v)
+
     def parseUserInfo(self, info):
         """
         Parse an infostring.
@@ -247,7 +268,8 @@ class AbstractParser(b3.parser.Parser):
 
         data = {}
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         # the slot number: OnClientuserinfo looks the client up with it
         data['cid'] = cid
@@ -344,11 +366,10 @@ class AbstractParser(b3.parser.Parser):
 
             if client:
                 # update existing client
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 cid = bclient.pop('cid')
-                self.clients.newClient(cid, **bclient)
+                self.clients.newClient(cid, **self.userinfoAttributes(bclient))
 
         return None
 

@@ -246,6 +246,9 @@ class Smg11Parser(AbstractParser):
         elif '------' not in line:
             self.verbose('XLR--------> line did not match format: %s' % line)
 
+    # the game itself writes the guid in its ClientUserinfoChanged lines
+    _userinfoIgnored = frozenset(('pbid',))
+
     def parseUserInfo(self, info):
         """
         Parse an infostring.
@@ -260,7 +263,8 @@ class Smg11Parser(AbstractParser):
 
         data = dict()
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         data['cid'] = player_id
 
@@ -310,8 +314,7 @@ class Smg11Parser(AbstractParser):
 
                 if client:
                     # update existing client
-                    for k, v in bclient.items():
-                        setattr(client, k, v)
+                    self.updateClientFromUserinfo(client, bclient)
                 else:
                     if 'name' not in bclient:
                         bclient['name'] = self._empty_name_default

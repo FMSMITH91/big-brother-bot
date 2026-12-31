@@ -305,7 +305,8 @@ class EtproParser(AbstractParser):
 
         data = {}
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         data['cid'] = player_id
         if 'n' in data:
@@ -353,8 +354,7 @@ class EtproParser(AbstractParser):
             client = self.clients.getByCID(bclient['cid'])
             if client:
                 # update existing client
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 if 'cl_guid' in bclient:

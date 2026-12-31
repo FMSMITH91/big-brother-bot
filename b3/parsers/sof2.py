@@ -257,7 +257,8 @@ class Sof2Parser(AbstractParser):
         options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
         data = dict()
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         data['cid'] = player_id
         if 'n' in data:
@@ -348,8 +349,7 @@ class Sof2Parser(AbstractParser):
             client = self.clients.getByCID(bclient['cid'])
             if client:
                 # update existing client
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 if self.PunkBuster:
@@ -419,8 +419,7 @@ class Sof2Parser(AbstractParser):
                 # update existing client
                 bclient['cl_guid'] = client.guid
                 bclient['ip'] = client.ip
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 client = self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],

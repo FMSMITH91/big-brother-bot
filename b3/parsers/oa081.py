@@ -322,7 +322,8 @@ class Oa081Parser(AbstractParser):
         options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
         data = dict()
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         data['cid'] = player_id
         if 'n' in data:
@@ -379,8 +380,7 @@ class Oa081Parser(AbstractParser):
 
                 if client:
                     # update existing client
-                    for k, v in bclient.items():
-                        setattr(client, k, v)
+                    self.updateClientFromUserinfo(client, bclient)
                 else:
                     if not 'name' in bclient:
                         bclient['name'] = self._empty_name_default

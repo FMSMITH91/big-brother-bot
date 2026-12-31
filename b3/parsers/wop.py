@@ -214,7 +214,8 @@ class WopParser(AbstractParser):
 
         data = dict()
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         data['cid'] = player_id
 
@@ -296,8 +297,7 @@ class WopParser(AbstractParser):
                 # update existing client
                 bclient['cl_guid'] = client.guid 
                 bclient['ip'] = client.ip
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 bot = True if bclient['cl_guid'][:3] == 'BOT' else False

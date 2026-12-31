@@ -377,7 +377,8 @@ class Q3Parser(AbstractParser):
         options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
         data = dict()
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         data['cid'] = player_id
         if 'n' in data:
@@ -439,8 +440,7 @@ class Q3Parser(AbstractParser):
 
                 if client:
                     # update existing client
-                    for k, v in bclient.items():
-                        setattr(client, k, v)
+                    self.updateClientFromUserinfo(client, bclient)
                     # use the full client as reference now
                     bclient = client
                 else:

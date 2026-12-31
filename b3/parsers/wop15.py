@@ -223,8 +223,7 @@ class Wop15Parser(AbstractParser):
             if client:
                 # update existing client
                 bclient['ip'] = client.ip
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
 
     def OnClientdisconnect(self, action, data, match=None):
         client = self.clients.getByCID(data)
@@ -437,12 +436,11 @@ class Wop15Parser(AbstractParser):
             client = self.clients.getByCID(bclient['cid'])
             if client:
                 # update existing client
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 cid = bclient['cid']
                 del bclient['cid']
-                client = self.clients.newClient(cid, state=b3.STATE_ALIVE, bot=bot, **bclient)
+                client = self.clients.newClient(cid, state=b3.STATE_ALIVE, bot=bot, **self.userinfoAttributes(bclient))
                 
             self.debug("Client is now: %s" % client)
 
@@ -485,7 +483,8 @@ class Wop15Parser(AbstractParser):
 
         data = dict()
         for o in options:
-            data[o[0]] = o[1]
+            if o[0] not in self._userinfoIgnored:
+                data[o[0]] = o[1]
 
         data['cid'] = player_id
 
