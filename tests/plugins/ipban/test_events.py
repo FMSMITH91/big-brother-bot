@@ -24,6 +24,8 @@
 
 
 from unittest.mock import Mock
+from b3.fake import FakeClient
+from b3.plugins.ipban import IpbanPlugin
 from tests.plugins.ipban import IpbanTestCase
 
 class Test_events(IpbanTestCase):
@@ -71,3 +73,18 @@ class Test_events(IpbanTestCase):
         self.assertNotIn(self.mary.ip, self.p.getBanIps())
         self.assertNotIn(self.mary.ip, self.p.getTempBanIps())
         self.assertEqual(self.mary.kick.call_count, 0)
+
+    def test_unknown_ip(self):
+        # GIVEN a banned client whose ip was never known
+        self.p.getBanIps = lambda: IpbanPlugin.getBanIps(self.p)  # not the mock data
+        self.init()
+        cheater = FakeClient(self.console, name="Cheater", guid="cheaterguid")
+        cheater.connects('1')
+        cheater.ban('cheat')
+        self.assertIn('', self.p.getBanIps())
+        # WHEN another player whose ip is not known connects
+        bob = FakeClient(self.console, name="Bob", guid="bobguid")
+        bob.kick = Mock()
+        bob.connects('2')
+        # THEN
+        self.assertEqual(0, bob.kick.call_count)
