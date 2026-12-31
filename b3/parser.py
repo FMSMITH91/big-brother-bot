@@ -705,6 +705,21 @@ class Parser(object):
             self.eventFeed.record('config_reload', **report)
         return report
 
+    def runTick(self, reading=True):
+        """
+        To be called on every pass of a parser's main loop (a parser which overrides run() must call it): reload the
+        plugin configurations when asked to (SIGHUP) and tell the health file that the game events are being read.
+        :param reading: False when this pass did not read from the game server (yet)
+        """
+        if self._reloadRequested:
+            self._reloadRequested = False
+            try:
+                self.reloadPluginConfigs()
+            except Exception as e:
+                self.error('Plugin configuration reload failed: %s', e)
+        if reading and self.health:
+            self.health.record_read()
+
     def requestReload(self):
         """
         Ask the main loop to reload the plugin configurations (safe to call from a signal handler).
@@ -1256,12 +1271,7 @@ class Parser(object):
         log_time_start = None
         log_time_last = 0
         while self.working:
-            if self._reloadRequested:
-                self._reloadRequested = False
-                try:
-                    self.reloadPluginConfigs()
-                except Exception as e:
-                    self.error('Plugin configuration reload failed: %s', e)
+            self.runTick(reading=False)
             if self._paused:
                 if not self._pauseNotice:
                     self.bot('PAUSED - not parsing any lines: B3 will be out of sync')
