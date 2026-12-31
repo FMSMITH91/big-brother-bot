@@ -1751,15 +1751,22 @@ class Clients(dict):
         Synchronize the clients list.
         """
         mlist = self.console.sync()
-        if mlist is None:
-            # some parsers return None when the server could not be queried: keep the current list rather than
-            # crashing (and rather than dropping every connected client)
+        before = dict(self.items())
+        if mlist is None or not mlist and not hasattr(self.console, '_queryPlayerList'):
+            # the server could not be queried: keep the current list rather than dropping every connected client.
+            # Most parsers give an empty list when the server did not answer (i.e. while it changes map); only those
+            # with a _queryPlayerList() tell it (None) from an empty server.
             return
-        # remove existing clients
-        self.clear()
-        # add list of matching clients
-        for cid, c in mlist.items():
-            self[cid] = c
+        # querying the server takes time: players may have joined or left (see newClient and disconnect) meanwhile
+        with self.newClientLock:
+            for cid, c in before.items():
+                if not c.hide and cid not in mlist and self.get(cid) is c:
+                    del self[cid]
+            for cid, c in mlist.items():
+                current = self.get(cid)
+                if c.connected and (current is None or current is before.get(cid)):
+                    self[cid] = c
+            self.resetIndex()
 
     def authorizeClients(self):
         """

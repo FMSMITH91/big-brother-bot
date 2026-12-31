@@ -118,6 +118,51 @@ class TestClients(B3TestCase):
         self.assertIsNotNone(self.clients.getByCID(1))
         self.assertIsNotNone(self.clients.getByCID(2))
 
+    def test_sync_without_reply_keeps_clients(self):
+        # the Quake 3 parsers return an empty dict when RCON does not answer (i.e. while the map changes)
+        with patch.object(self.console, 'sync', return_value={}):
+            self.clients.sync()
+        self.assertEqual([1, 2], sorted(self.clients))
+
+    def test_sync_removes_missing_clients(self):
+        with patch.object(self.console, 'sync', return_value={1: self.clients[1]}), \
+                patch.object(self.console, 'queueEvent') as queueEvent:
+            self.clients.sync()
+        self.assertEqual([1], list(self.clients))
+        self.assertFalse(queueEvent.called)
+
+    def test_sync_while_players_join_and_leave(self):
+        joe, haxor = self.clients[1], self.clients[2]
+        joined = []
+
+        def sync():
+            # the reply of the server shows joe and haxor; then haxor leaves and two players join, one on his slot
+            joined.append(self.clients.newClient(3, guid='newcomer1', name='newcomer1'))
+            haxor.disconnect()
+            joined.append(self.clients.newClient(2, guid='newcomer2', name='newcomer2'))
+            return {1: joe, 2: haxor}
+
+        with patch.object(self.console, 'sync', side_effect=sync):
+            self.clients.sync()
+        self.assertEqual({1: joe, 2: joined[1], 3: joined[0]}, dict(self.clients))
+
+    def test_sync_does_not_bring_back_a_player_who_left(self):
+        joe, haxor = self.clients[1], self.clients[2]
+
+        def sync():
+            haxor.disconnect()
+            return {1: joe, 2: haxor}
+
+        with patch.object(self.console, 'sync', side_effect=sync):
+            self.clients.sync()
+        self.assertEqual([1], list(self.clients))
+
+    def test_authorizeClients_works_again_after_an_error(self):
+        self.clients._authorizing = True
+        with patch.object(self.console, 'authorizeClients', side_effect=OSError('no reply')):
+            self.clients._authorizeClients()
+        self.assertFalse(self.clients._authorizing)
+
 
 class TestClients_lookupByName(B3TestCase):
     """
