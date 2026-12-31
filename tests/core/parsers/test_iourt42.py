@@ -695,7 +695,7 @@ class Test_auth_without_FSA(Iourt42TestCase):
 
     def test_unknown_cl_guid(self):
         # GIVEN a player with a unknown cl_guid
-        player = FakeClient(console=self.console, name="Joe", guid="joe_cl_guid")
+        player = FakeClient(console=self.console, name="Joe", guid="0123456789ABCDEF0123456789ABCDEF")
         self.assertEqual(0, len(self.console.clients))
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 0, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         # WHEN player connects on slot 3
@@ -708,18 +708,18 @@ class Test_auth_without_FSA(Iourt42TestCase):
         self.assertNotEqual(0, player.id)
         # THEN the new entry in database has the correct cl_guid and no FSA
         player_from_db = self.console.storage.getClient(Client(id=player.id))
-        self.assertEqual("joe_cl_guid", player_from_db.guid)
+        self.assertEqual("0123456789ABCDEF0123456789ABCDEF", player_from_db.guid)
         self.assertEqual('', player_from_db.pbid)
 
     def test_known_cl_guid(self):
-        # GIVEN a known player in database with cl_guid "joe_cl_guid"
-        known_player = FakeClient(console=self.console, name="Joe", guid="joe_cl_guid")
+        # GIVEN a known player in database with cl_guid "0123456789ABCDEF0123456789ABCDEF"
+        known_player = FakeClient(console=self.console, name="Joe", guid="0123456789ABCDEF0123456789ABCDEF")
         known_player.save()
         self.assertNotEqual(0, known_player.id)
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 1, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         self.assertEqual(0, len(self.console.clients))
-        # WHEN a player connects on slot 3 with cl_guid "joe_cl_guid" and no FSA
-        player = FakeClient(console=self.console, name="Joe", guid="joe_cl_guid")
+        # WHEN a player connects on slot 3 with cl_guid "0123456789ABCDEF0123456789ABCDEF" and no FSA
+        player = FakeClient(console=self.console, name="Joe", guid="0123456789ABCDEF0123456789ABCDEF")
         player.connects("3")
         # THEN player is authenticated
         self.assertEqual(1, len(self.console.clients))
@@ -745,8 +745,8 @@ class Test_auth_with_unknown_FSA(Iourt42TestCase):
         when(self.console).write('auth-whois 3').thenReturn(r'''auth: id: 3 - name: ^7Joe - login: joe_fsa - notoriety: serious - level: -1''')
 
     def test_unknown_cl_guid(self):
-        # GIVEN a player with cl_guid "joe_cl_guid" that does not exists in database
-        player = FakeClient(console=self.console, name="Joe", guid="joe_cl_guid")
+        # GIVEN a player with cl_guid "0123456789ABCDEF0123456789ABCDEF" that does not exists in database
+        player = FakeClient(console=self.console, name="Joe", guid="0123456789ABCDEF0123456789ABCDEF")
         self.assertEqual(0, len(self.console.clients))
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 0, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         # WHEN player connects
@@ -763,14 +763,14 @@ class Test_auth_with_unknown_FSA(Iourt42TestCase):
         self.assertEqual('joe_fsa', player_from_db.pbid)
 
     def test_known_cl_guid(self):
-        # GIVEN a known player in database with cl_guid "joe_cl_guid"
-        known_player = FakeClient(console=self.console, name="Joe", guid="joe_cl_guid")
+        # GIVEN a known player in database with cl_guid "0123456789ABCDEF0123456789ABCDEF"
+        known_player = FakeClient(console=self.console, name="Joe", guid="0123456789ABCDEF0123456789ABCDEF")
         known_player.save()
         self.assertNotEqual(0, known_player.id)
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 1, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         self.assertEqual(0, len(self.console.clients))
-        # WHEN a player connects on slot 3 with cl_guid "joe_cl_guid" and no FSA
-        player = FakeClient(console=self.console, name="Joe", guid="joe_cl_guid")
+        # WHEN a player connects on slot 3 with cl_guid "0123456789ABCDEF0123456789ABCDEF" and no FSA
+        player = FakeClient(console=self.console, name="Joe", guid="0123456789ABCDEF0123456789ABCDEF")
         when_dumpuser(self.console, "3", player)
         player.connects("3")
         # THEN player is authenticated
@@ -785,9 +785,9 @@ class Test_auth_with_uniquely_known_FSA(Iourt42TestCase):
 
     def setUp(self):
         Iourt42TestCase.setUp(self)
-        # GIVEN a known player with FSA joe_fsa, cl_guid "cl_guid_A" that will connect on slot 3
+        # GIVEN a known player with FSA joe_fsa, cl_guid "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" that will connect on slot 3
         when(self.console).write('auth-whois 3').thenReturn(r'''auth: id: 3 - name: ^7Joe - login: joe_fsa - notoriety: serious - level: -1''')
-        player = FakeClient(console=self.console, name="Joe", guid="cl_guid_A", pbid="joe_fsa")
+        player = FakeClient(console=self.console, name="Joe", guid="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", pbid="joe_fsa")
         player.save()
         self.known_player_db_id = player.id
         # THEN we have 0 connected players and 1 player known in database
@@ -796,7 +796,7 @@ class Test_auth_with_uniquely_known_FSA(Iourt42TestCase):
 
     def test_unknown_cl_guid(self):
         # GIVEN player with known FSA and unknown cl_guid
-        player = FakeClient(console=self.console, name="Joe", guid="cl_guid_B")
+        player = FakeClient(console=self.console, name="Joe", guid="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB")
         # WHEN player connects
         when_dumpuser(self.console, "3", player)
         player.connects("3")
@@ -808,11 +808,11 @@ class Test_auth_with_uniquely_known_FSA(Iourt42TestCase):
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 1, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         # THEN the DB player entry cl_guid is replaced with the new value
         player_from_db = self.console.storage.getClient(Client(id=player.id))
-        self.assertEqual("cl_guid_B", player_from_db.guid)
+        self.assertEqual("BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", player_from_db.guid)
 
     def test_known_cl_guid_for_that_fsa(self):
         # GIVEN player with known FSA and known cl_guid for that FSA
-        player = FakeClient(console=self.console, name="Joe", guid="cl_guid_A")
+        player = FakeClient(console=self.console, name="Joe", guid="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         # WHEN player connects
         when_dumpuser(self.console, "3", player)
         player.connects("3")
@@ -822,20 +822,20 @@ class Test_auth_with_uniquely_known_FSA(Iourt42TestCase):
         self.assertEqual(self.known_player_db_id, player.id)
         # THEN no new client entry must be created in database
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 1, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
-        # THEN the DB player entry cl_guid is still "cl_guid_A"
+        # THEN the DB player entry cl_guid is still "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         player_from_db = self.console.storage.getClient(Client(id=player.id))
-        self.assertEqual("cl_guid_A", player_from_db.guid)
+        self.assertEqual("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", player_from_db.guid)
 
     def test_known_cl_guid_for_another_fsa(self):
-        # GIVEN another known player with FSA jack_fsa, cl_guid "cl_guid_X"
-        the_other_player = FakeClient(console=self.console, name="Jack", guid="cl_guid_X", pbid="jack_fsa")
+        # GIVEN another known player with FSA jack_fsa, cl_guid "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+        the_other_player = FakeClient(console=self.console, name="Jack", guid="CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC", pbid="jack_fsa")
         the_other_player.save()
         the_other_player_db_id = the_other_player.id
         # THEN we have 0 connected players and 2 players known in database
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 2, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         self.assertEqual(0, len(self.console.clients))
         # GIVEN player with known FSA and known cl_guid for another FSA
-        player = FakeClient(console=self.console, name="Joe", guid="cl_guid_X")
+        player = FakeClient(console=self.console, name="Joe", guid="CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC")
         # WHEN player connects
         when_dumpuser(self.console, "3", player)
         player.connects("3")
@@ -848,20 +848,20 @@ class Test_auth_with_uniquely_known_FSA(Iourt42TestCase):
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 2, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         # THEN the DB player entry cl_guid remains unchanged
         player_from_db = self.console.storage.getClient(Client(id=player.id))
-        self.assertEqual("cl_guid_A", player_from_db.guid)
+        self.assertEqual("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", player_from_db.guid)
 
 
 class Test_auth_with_non_uniquely_known_FSA(Iourt42TestCase):
 
     def setUp(self):
         Iourt42TestCase.setUp(self)
-        # GIVEN a known player with FSA joe_fsa, cl_guid "cl_guid_A" that will connect on slot 3
+        # GIVEN a known player with FSA joe_fsa, cl_guid "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" that will connect on slot 3
         when(self.console).write('auth-whois 3').thenReturn(r'''auth: id: 3 - name: ^7Joe - login: joe_fsa - notoriety: serious - level: -1''')
-        player = FakeClient(console=self.console, name="Joe", guid="cl_guid_A", pbid="joe_fsa")
+        player = FakeClient(console=self.console, name="Joe", guid="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", pbid="joe_fsa")
         player.save()
         self.known_player_db_id = player.id
-        # GIVEN another known player with FSA joe_fsa and cl_guid "cl_guid_B" that we do not expect to connect
-        the_other_player = FakeClient(console=self.console, name="Jack", guid="cl_guid_B", pbid="joe_fsa")
+        # GIVEN another known player with FSA joe_fsa and cl_guid "BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB" that we do not expect to connect
+        the_other_player = FakeClient(console=self.console, name="Jack", guid="BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB", pbid="joe_fsa")
         the_other_player.save()
         # THEN we have 0 connected players and 2 players known in database
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 2, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
@@ -869,7 +869,7 @@ class Test_auth_with_non_uniquely_known_FSA(Iourt42TestCase):
 
     def test_unknown_cl_guid(self):
         # GIVEN player with known FSA and unknown cl_guid
-        player = FakeClient(console=self.console, name="Joe", guid="cl_guid_f00")
+        player = FakeClient(console=self.console, name="Joe", guid="DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD")
         # WHEN player connects
         when_dumpuser(self.console, "3", player)
         player.connects("3")
@@ -880,14 +880,14 @@ class Test_auth_with_non_uniquely_known_FSA(Iourt42TestCase):
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 3, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         # THEN the new database player entry has the current values for cl_guid and FSA
         player_from_db = self.console.storage.getClient(Client(id=player.id))
-        self.assertEqual("cl_guid_f00", player_from_db.guid)
+        self.assertEqual("DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD", player_from_db.guid)
         self.assertEqual("joe_fsa", player_from_db.pbid)
         # THEN we now have 3 database entries for FSA joe_fsa
         self.assertEqual(3, len(self.console.storage.getClientsMatching({'pbid': "joe_fsa"})))
 
     def test_known_cl_guid_for_that_fsa(self):
         # GIVEN player with known FSA and known cl_guid for that FSA
-        player = FakeClient(console=self.console, name="Joe", guid="cl_guid_A")
+        player = FakeClient(console=self.console, name="Joe", guid="AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
         # WHEN player connects
         when_dumpuser(self.console, "3", player)
         player.connects("3")
@@ -897,9 +897,9 @@ class Test_auth_with_non_uniquely_known_FSA(Iourt42TestCase):
         self.assertEqual(self.known_player_db_id, player.id)
         # THEN no new client entry must be created in database
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 2, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
-        # THEN the DB player entry cl_guid is still "cl_guid_A"
+        # THEN the DB player entry cl_guid is still "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
         player_from_db = self.console.storage.getClient(Client(id=player.id))
-        self.assertEqual("cl_guid_A", player_from_db.guid)
+        self.assertEqual("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", player_from_db.guid)
 
 
 
