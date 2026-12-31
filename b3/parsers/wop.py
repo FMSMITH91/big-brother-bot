@@ -36,6 +36,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class WopParser(AbstractParser):
 
     gameName = 'wop'
+    _verifySlots = True
     privateMsg = False
     PunkBuster = None
 
@@ -275,7 +276,7 @@ class WopParser(AbstractParser):
         self.verbose('Parsed user info %s' % bclient)
         if bclient:
             client = self.clients.getByCID(bclient['cid'])
-            if client_id:
+            if client_id == bclient['cid']:
                 bclient['cl_guid'] = self._clientConnectGuid
                 self._clientConnectGuid = None
                 bclient['ip'] = self._clientConnectIp
@@ -287,6 +288,16 @@ class WopParser(AbstractParser):
                 bclient['ip'] = client.ip
                 self.updateClientFromUserinfo(client, bclient)
             else:
+                if 'cl_guid' not in bclient or 'ip' not in bclient:
+                    # no ClientConnect line was seen for him (he was there before B3): ask the server
+                    userinfo = self.queryClientUserInfoByCid(bclient['cid'])
+                    if not userinfo:
+                        self.debug('Slot %s: the server does not identify this player yet', bclient['cid'])
+                        return None
+                    userinfo = self.parseUserInfo(userinfo)
+                    bclient['ip'] = userinfo.get('ip', '').partition(':')[0]
+                    bclient['cl_guid'] = userinfo.get('cl_guid') or bclient['ip']
+
                 # make a new client
                 bot = True if bclient['cl_guid'][:3] == 'BOT' else False
                 client = self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],

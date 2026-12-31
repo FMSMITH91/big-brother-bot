@@ -37,6 +37,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class SmgParser(AbstractParser):
 
     gameName = 'smg'
+    _verifySlots = True
     PunkBuster = None
 
     _counter = {}

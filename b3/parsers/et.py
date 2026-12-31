@@ -37,6 +37,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class EtParser(AbstractParser):
 
     gameName = 'et'
+    _verifySlots = True
     privateMsg = False
     PunkBuster = None
 
@@ -163,6 +164,12 @@ class EtParser(AbstractParser):
     #   EVENT HANDLERS                                                                                                 #
     #                                                                                                                  #
     ####################################################################################################################
+
+    def joinConnectedPlayers(self):
+        """
+        The game log only tells B3 about players when they join or change something.
+        """
+        self.discoverPlayers(self.OnClientuserinfo)
 
     def OnClientuserinfo(self, action, data, match=None):
         AbstractParser.OnClientuserinfo(self, action, data, match)

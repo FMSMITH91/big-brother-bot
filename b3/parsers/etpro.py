@@ -54,6 +54,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class EtproParser(AbstractParser):
 
     gameName = 'etpro'
+    _verifySlots = True
     PunkBuster = None
     IpsOnly = False  # Setting True will use ip's only for identification.
     IpCombi = False  # Setting True will replace last part of the guid with 2 segments of the ip.
@@ -331,6 +332,12 @@ class EtproParser(AbstractParser):
     #                                                                                                                  #
     ####################################################################################################################
 
+    def joinConnectedPlayers(self):
+        """
+        The game log only tells B3 about players when they join or change something.
+        """
+        self.discoverPlayers(self.OnClientuserinfo)
+
     def OnClientconnect(self, action, data, match=None):
         self._clientConnectID = data
         client = self.clients.getByCID(data)
@@ -377,7 +384,7 @@ class EtproParser(AbstractParser):
                     guid = nguid
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],
-                                       state=b3.STATE_ALIVE, guid=guid, data={'guid': guid})
+                                       port=bclient.get('port'), state=b3.STATE_ALIVE, guid=guid, data={'guid': guid})
 
         return None
 

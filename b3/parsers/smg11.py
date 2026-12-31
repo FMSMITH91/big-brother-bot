@@ -36,6 +36,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class Smg11Parser(AbstractParser):
 
     gameName = 'smg'
+    _verifySlots = True
     PunkBuster = None
 
     _empty_name_default = 'EmptyNameDefault'
@@ -332,7 +333,7 @@ class Smg11Parser(AbstractParser):
                             self.warning('Failed to get client ip')
                 
                     if 'ip' in bclient:
-                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'],
+                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'], port=self.portOf(bclient['ip']),
                                                state=b3.STATE_ALIVE, guid=guid, data={'guid': guid},
                                                bot=False, money=20)
                     else:

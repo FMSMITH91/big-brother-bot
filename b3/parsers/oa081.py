@@ -36,6 +36,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class Oa081Parser(AbstractParser):
 
     gameName = 'oa081'
+    _verifySlots = True
     PunkBuster = None
 
     _empty_name_default = 'EmptyNameDefault'
@@ -399,7 +400,7 @@ class Oa081Parser(AbstractParser):
                             self.warning('Failed to get client ip')
 
                     if 'ip' in bclient:
-                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'], state=b3.STATE_ALIVE,
+                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'], port=self.portOf(bclient['ip']), state=b3.STATE_ALIVE,
                                                guid=guid, data={'guid': guid}, team=bclient['team'], bot=False, money=20)
                     else:
                         self.warning('Failed to get connect client')

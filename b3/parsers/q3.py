@@ -86,6 +86,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class Q3Parser(AbstractParser):
 
     gameName = 'q3a'
+    _verifySlots = True
     PunkBuster = None
 
     _empty_name_default = 'EmptyNameDefault'
@@ -326,11 +327,7 @@ class Q3Parser(AbstractParser):
 
         # initialize connected clients
         self.info('Discover connected clients')
-        plist = self.getPlayerList()
-        for cid, c in plist.items():
-            userinfostring = self.queryClientUserInfoByCid(cid)
-            if userinfostring:
-                self.OnClientuserinfochanged(None, userinfostring)
+        self.discoverPlayers(self.OnClientuserinfochanged)
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -456,11 +453,13 @@ class Q3Parser(AbstractParser):
                         infoclient = self.parseUserInfo(userinfo) if userinfo else {}
                         if 'ip' in infoclient:
                             bclient['ip'] = infoclient['ip']
+                            # Quake 3 does not log the guid: without it the player would stay unauthenticated
+                            guid = guid or infoclient.get('guid')
                         else:
                             self.warning('Failed to get client ip')
 
                     if 'ip' in bclient:
-                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'], state=b3.STATE_ALIVE,
+                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'], port=self.portOf(bclient['ip']), state=b3.STATE_ALIVE,
                                                guid=guid, data={'guid': guid}, team=bclient['team'], bot=False, money=20)
                     else:
                         self.warning('Failed to get connect client')

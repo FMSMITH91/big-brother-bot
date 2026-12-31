@@ -76,6 +76,7 @@ TEAM_BASED_GAMETYPES = (GAMETYPE_TFFA, GAMETYPE_CTL, GAMETYPE_TSYC, GAMETYPE_BB)
 class Wop15Parser(AbstractParser):
 
     gameName = 'wop15'
+    _verifySlots = True
 
     _line_length = 65
     _line_color_prefix = ''
