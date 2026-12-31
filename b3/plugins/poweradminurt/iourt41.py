@@ -2136,13 +2136,15 @@ class Poweradminurt41Plugin(b3.plugin.Plugin):
             self.debug('current gametype (%s) is not specified in autobalance_gametypes - teambalancer disabled', gametype)
             return
 
+        # modes 2 and 3 move players; mode 1 only gives advice, so the teams still need the classic balancer
+        if self._skill_balance_mode in (2, 3) and self._skinterval > 0:
+            self.debug('skill balancer is active, not performing classic teamcheck')
+            return
+
         if gametype in self._round_based_gametypes:
             self.debug('round based gametype detected (%s) : delaying teambalance till round end', gametype)
             self._pending_teambalance = True
             return
-
-        if self._skill_balance_mode != 0:
-            self.debug('skill balancer is active, not performing classic teamcheck')
 
         if self.console.time() > self._ignoreTill:
             self.teambalance()
