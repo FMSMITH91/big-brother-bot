@@ -25,7 +25,8 @@
             (it should NOT be 'changeme')
         -->
         <set name="parser">changeme</set>
-        <!-- Your database info: [protocol]://[db-user]:[db-password]@[db-server[:port]]/[db-name] -->
+        <!-- Your database info: [protocol]://[db-user]:[db-password]@[db-server[:port]]/[db-name]
+             Write the password as it is (do not encode it as %40...). It may contain @, but not both @ and a / after it. -->
         <set name="database">mysql://b3:password@localhost/b3</set>
         <!-- Name of the bot -->
         <set name="bot_name">b3</set>
