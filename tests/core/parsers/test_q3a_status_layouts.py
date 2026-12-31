@@ -221,6 +221,20 @@ class Test_guests(ClockTestCase):
         evil, bot = parser.clients.getByCID('5'), parser.clients.getByCID('6')
         self.assertEqual((False, '192.0.2.66', False), (evil.bot, evil.ip, bool(evil.guid)))
         self.assertTrue(bot.bot)
+        # his guid turns up later: the same client gets it, once
+        self.server.players['5']['cl_guid'] = EVIL
+        for _ in range(4):
+            self.now += 60
+            parser.parseLine('0:20 Item: 9 x')
+        self.assertIs(evil, parser.clients.getByCID('5'))
+        self.assertEqual(EVIL, evil.guid)
+
+    def test_wop15_silent_player(self):
+        self.server.ioq3 = True
+        parser = self.make('wop15', self.write)
+        self.server.add('5', 'Evil', EVIL, '192.0.2.66:27960')
+        self.connect(parser, '5')
+        self.assertEqual(EVIL, parser.clients.getByCID('5').guid)
 
     def test_guest_is_identified_in_the_parsers_own_form(self):
         for name, guid in (('etpro', BOSS.lower()), ('sof2', BOSS)):

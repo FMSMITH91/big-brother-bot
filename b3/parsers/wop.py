@@ -309,6 +309,9 @@ class WopParser(AbstractParser):
             return self.getEvent('EVT_CLIENT_JOIN', client=client)
         return None
 
+    def _userinfoHandler(self, action, userinfo):
+        self.OnClientuserinfochanged(action, userinfo)
+
     def OnClientdisconnect(self, action, data, match=None):
         client = self.clients.getByCID(data)
         if client: client.disconnect()

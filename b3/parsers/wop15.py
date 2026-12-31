@@ -225,6 +225,9 @@ class Wop15Parser(AbstractParser):
                 # update existing client
                 bclient['ip'] = client.ip
                 self.updateClientFromUserinfo(client, bclient)
+            else:
+                # his bans are to be checked although he may never write or kill
+                self.getByCidOrJoinPlayer(bclient['cid'])
 
     def OnClientdisconnect(self, action, data, match=None):
         client = self.clients.getByCID(data)

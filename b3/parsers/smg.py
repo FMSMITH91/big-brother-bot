@@ -258,6 +258,7 @@ class SmgParser(AbstractParser):
 
         data['team'] = self.getTeam(t)
         if 'cl_guid' in data:
+            data.setdefault('guid', data['cl_guid'])  # a dumpuser answer: the game's own lines have the guid itself
             data['cl_guid'] = data['cl_guid'].lower()
 
         if 'pbid' in data:
