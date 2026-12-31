@@ -150,60 +150,55 @@ class AbstractParser(b3.parser.Parser):
         while self.working:
             # while we are working, connect to the frostbite server
             if self._paused:
-                if self._pauseNotice is False:
-                    self.bot('PAUSED - not parsing any lines: B3 will be out of sync')
-                    self._pauseNotice = True
-            else:
-                
-                try:                
-                    if self._serverConnection is None:
-                        self.verbose('Connecting to frostbite server...')
-                        self._serverConnection = FrostbiteConnection(self, self._rconIp, self._rconPort, self._rconPassword)
+                self._waitWhilePaused()
+                continue
 
-                    self._serverConnection.subscribeToEvents()
-                    self.clients.sync()
-                    self._nbConsecutiveConnFailure = 0
-                        
-                    nbConsecutiveReadFailure = 0
-                    while self.working:
-                        # while we are working and connected, read a packet
-                        if not self._paused:
-                            try:
-                                packet = self._serverConnection.readEvent()
-                                self.console("%s" % packet)
-                                try:
-                                    self.routeFrostbitePacket(packet)
-                                except SystemExit:
-                                    raise
-                                except Exception as msg:
-                                    self.error('%s: %s', msg, traceback.extract_tb(sys.exc_info()[2]))
-                            except FrostbiteException as e:
-                                nbConsecutiveReadFailure += 1
-                                if nbConsecutiveReadFailure > 5:
-                                    raise e
-                except FrostbiteException as e:
-                    self.debug(e)
-                    self._nbConsecutiveConnFailure += 1
-                    if self._serverConnection is not None:
-                        # None when FrostbiteConnection() itself failed (server unreachable, bad password...)
-                        try:
-                            self._serverConnection.close()
-                        except Exception as err:
-                            self.debug('error while closing the Frostbite connection: %r' % err)
-                    if self._nbConsecutiveConnFailure <= 20:
-                        self.debug('sleeping 0.5 sec...')
-                        time.sleep(0.5)
-                    elif self._nbConsecutiveConnFailure <= 60:
-                        self.debug('sleeping 2 sec...')
-                        time.sleep(2)
-                    else:
-                        self.debug('sleeping 30 sec...')
-                        time.sleep(30)
-                    
+            try:
+                if self._serverConnection is None:
+                    self.verbose('Connecting to frostbite server...')
+                    self._serverConnection = FrostbiteConnection(self, self._rconIp, self._rconPort, self._rconPassword)
+
+                self._serverConnection.subscribeToEvents()
+                self.clients.sync()
+                self._nbConsecutiveConnFailure = 0
+
+                while self.working:
+                    # while we are working and connected, read a packet
+                    if self._paused:
+                        self._waitWhilePaused()
+                        continue
+                    packet = self._serverConnection.readEvent()
+                    self.runTick()
+                    if packet is None:
+                        # no event lately
+                        continue
+                    self.console("%s" % packet)
+                    try:
+                        self.routeFrostbitePacket(packet)
+                    except Exception as msg:
+                        self.error('%s: %s', msg, traceback.extract_tb(sys.exc_info()[2]))
+            except (FrostbiteException, FrostbiteCommandFailedError) as e:
+                self.warning('Connection to the frostbite server failed: %s', e)
+                if self.health:
+                    self.health.record_rcon(error=e)
+                self._nbConsecutiveConnFailure += 1
+                if self._serverConnection is not None:
+                    # None when FrostbiteConnection() itself failed (server unreachable, bad password...)
+                    try:
+                        self._serverConnection.close()
+                    except Exception as err:
+                        self.debug('error while closing the Frostbite connection: %r' % err)
+                if self._nbConsecutiveConnFailure <= 20:
+                    self._waitBeforeReconnecting(0.5)
+                elif self._nbConsecutiveConnFailure <= 60:
+                    self._waitBeforeReconnecting(2)
+                else:
+                    self._waitBeforeReconnecting(30)
+
         self.bot('Stop listening...')
 
         with self.exiting:
-            #self.input.close()
+            self.stopHealth(self.exitcode)
             self.output.close()
 
             if self.exitcode:
@@ -214,6 +209,24 @@ class AbstractParser(b3.parser.Parser):
     #   OTHER METHODS                                                                                                  #
     #                                                                                                                  #
     ####################################################################################################################
+
+    def _waitBeforeReconnecting(self, seconds):
+        """
+        Wait before the next connection attempt. Returns early if B3 is asked to stop.
+        """
+        self.debug('sleeping %s sec...' % seconds)
+        for _ in range(int(seconds * 2)):
+            if not self.working:
+                break
+            self.runTick(reading=False)
+            time.sleep(0.5)
+
+    def _waitWhilePaused(self):
+        if not self._pauseNotice:
+            self.bot('PAUSED - not parsing any lines: B3 will be out of sync')
+            self._pauseNotice = True
+        self.runTick(reading=False)
+        time.sleep(0.5)
 
     def routeFrostbitePacket(self, packet):
         """
@@ -297,7 +310,22 @@ class AbstractParser(b3.parser.Parser):
         else:
             # then we got a command
             if self.output:
-                res = self.output.write(msg, maxRetries=maxRetries, needConfirmation=needConfirmation)
+                try:
+                    res = self.output.write(msg, maxRetries=maxRetries, needConfirmation=needConfirmation)
+                except FrostbiteCommandFailedError:
+                    # the game server refused that command: the connection itself is fine
+                    if self.health:
+                        self.health.record_rcon(reply='OK')
+                    raise
+                except Exception as err:
+                    if self.health:
+                        self.health.record_rcon(error=err)
+                    raise
+                if self.health:
+                    if res is None:
+                        self.health.record_rcon(error='no response')
+                    else:
+                        self.health.record_rcon(reply='OK')
                 self.output.flush()
                 return res
 
