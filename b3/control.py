@@ -27,10 +27,12 @@ import stat
 import struct
 import sys
 import threading
+import time
 
 import b3
 
 MAX_REQUEST = 4096
+MAX_DISCARD = 65536  # how much of a refused request is read (and thrown away) before the answer
 TIMEOUT = 5.0
 MAX_REASON = 100
 _reCID = re.compile(r'[0-9]{1,3}')
@@ -213,6 +215,7 @@ class ControlServer(object):
         conn.settimeout(TIMEOUT)
         uid = peer_uid(conn)
         if uid is not None and uid != os.getuid():
+            self.discard(conn)
             self.audit(None, None, None, False, 'forbidden', uid)
             self.reply(conn, None, error=Refused('forbidden', 'only the account running B3 may use this socket'))
             return
@@ -222,6 +225,8 @@ class ControlServer(object):
             if not chunk:
                 break
             raw += chunk
+        if len(raw) > MAX_REQUEST and not raw.endswith(b'\n'):
+            self.discard(conn)
         try:
             rid, cmd, args, actor = parse_request(raw.strip())
         except Refused as e:
@@ -240,6 +245,25 @@ class ControlServer(object):
             raise
         self.audit(cmd, args, rid, True, None, uid, actor)
         self.reply(conn, rid, result=result)
+
+    @staticmethod
+    def discard(conn):
+        """
+        Read the rest of a request which is refused whatever it holds, without looking at it: closing the connection
+        while the client is still sending would break it before it reads the answer. Bounded in size and time.
+        """
+        deadline = time.monotonic() + TIMEOUT
+        size = 0
+        try:
+            while size < MAX_DISCARD:
+                conn.settimeout(max(0.001, deadline - time.monotonic()))
+                chunk = conn.recv(4096)
+                size += len(chunk)
+                if not chunk or chunk.endswith(b'\n'):
+                    break
+        except OSError:
+            pass  # too slow or gone: answer anyway
+        conn.settimeout(TIMEOUT)
 
     def reply(self, conn, rid, result=None, error=None):
         doc = {'id': rid, 'ok': error is None}

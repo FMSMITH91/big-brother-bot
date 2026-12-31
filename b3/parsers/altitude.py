@@ -58,6 +58,7 @@ class AltitudeParser(Parser):
     # store the last ping values received for all players in a dict where
     # keys are player slot IDs and values their ping
     _last_ping_report = {}
+    _last_ping_report_time = None
     
     # store the last stats received for all players in a dict where
     # keys are player slot IDs and values their score
@@ -75,7 +76,10 @@ class AltitudeParser(Parser):
         """
         self._initialize_rcon()
 
-        self.clients.newClient(-1, name="WORLD", hide=True)
+        world = self.clients.newClient('-1', hide=True)
+        # the name property ignores names given to client -1
+        world._name = 'WORLD'
+        world._exactName = 'WORLD^7'
 
         # add event mapping
         self._eventMap['serverStart'] = self.getEventID('EVT_CUSTOM')
@@ -181,7 +185,7 @@ class AltitudeParser(Parser):
             ## we do not want bots to get authenticated
             vaporId = None
 
-        client = self.newClient(altitude_event['player'], guid=vaporId, 
+        client = self.newClient(str(altitude_event['player']), guid=vaporId, 
                                 name=altitude_event['nickname'], team=b3.TEAM_UNKNOWN,
                                 ip=altitude_event['ip'].split(':')[0])
         client.data = {
@@ -225,7 +229,7 @@ class AltitudeParser(Parser):
         Unfortunately, there is no distinction between a normal chat and team chat
         {"port":27276,"message":"test team chat","time":1167491,"player":3,"server":false,"type":"chat"}
         """
-        c = self.clients.getByCID(altitude_event['player'])
+        c = self.clients.getByCID(str(altitude_event['player']))
         if c:
             if altitude_event['server'] is False:
                 return self.getEvent('EVT_CLIENT_SAY', data=altitude_event['message'], client=c)
@@ -240,7 +244,7 @@ class AltitudeParser(Parser):
         u'type': u'kill', u'port': 27276}
         """
         # NOTE: there is no team kill in that game
-        attacker = self.clients.getByCID(altitude_event['player'])
+        attacker = self.clients.getByCID(str(altitude_event['player']))
         if not attacker:
             self.debug('No attacker')
             return
@@ -251,7 +255,7 @@ class AltitudeParser(Parser):
         if 'currentStreak' in altitude_event:
             attacker.currentStreak = altitude_event['currentStreak']
 
-        victim = self.clients.getByCID(altitude_event['victim'])
+        victim = self.clients.getByCID(str(altitude_event['victim']))
         if not victim:
             self.debug('No victim')
             return
@@ -273,7 +277,7 @@ class AltitudeParser(Parser):
         example :
         {u'player': 2, u'victim': 1, u'time': 10836645, u'xp': 8, u'type': u'assist', u'port': 27276}
         """
-        attacker = self.clients.getByCID(altitude_event['player'])
+        attacker = self.clients.getByCID(str(altitude_event['player']))
         if not attacker:
             self.debug('No attacker')
             return
@@ -281,7 +285,7 @@ class AltitudeParser(Parser):
         if 'xp' in altitude_event:
             attacker.currentXP = int(altitude_event['xp'])
 
-        victim = self.clients.getByCID(altitude_event['victim'])
+        victim = self.clients.getByCID(str(altitude_event['victim']))
         if not victim:
             self.debug('No victim')
             return
@@ -294,7 +298,7 @@ class AltitudeParser(Parser):
         Example :
         {"port":27276,"time":4768143,"player":2,"team":2,"type":"teamChange"}
         """
-        client = self.clients.getByCID(altitude_event['player'])
+        client = self.clients.getByCID(str(altitude_event['player']))
         if client:
             client.team = self.getTeam(altitude_event['team'])
 
@@ -305,9 +309,9 @@ class AltitudeParser(Parser):
         {u'perkBlue': u'Reverse Thrust', u'team': 8, u'perkGreen': u'Heavy Armor', u'player': 1, u'plane': u'Biplane',
         u'perkRed': u'Heavy Cannon', u'time': 4454401, u'skin': u'No Skin', u'type': u'spawn', u'port': 27276}
         """
-        client = self.clients.getByCID(altitude_event['player'])
+        client = self.clients.getByCID(str(altitude_event['player']))
         if not client:
-            client = self.newClient(altitude_event['player'])
+            client = self.newClient(str(altitude_event['player']))
         if client:
             client.data = {
                 "perkBlue": altitude_event["perkBlue"],
@@ -345,7 +349,7 @@ class AltitudeParser(Parser):
         ## of kills in client.kills
         for i in range(len(altitude_event['participants'])):
             cid = altitude_event['participants'][i]
-            client = self.clients.getByCID(cid)
+            client = self.clients.getByCID(str(cid))
             if not client: continue
             client.lastStats = {}
             for statname in stats:
@@ -370,7 +374,7 @@ class AltitudeParser(Parser):
         {"port":27276,"time":4549268,"powerup":"Homing Missile","player":10,"positionX":3572.41,"positionY":639.57,
         "type":"powerupPickup"}
         """
-        client = self.clients.getByCID(altitude_event['player'])
+        client = self.clients.getByCID(str(altitude_event['player']))
         if client:
             client.lastPosition = (altitude_event['positionX'], altitude_event['positionY'])
             return self.getEvent("EVT_CLIENT_ITEM_PICKUP", data=altitude_event["powerup"], client=client)
@@ -381,7 +385,7 @@ class AltitudeParser(Parser):
         Example :
         {"port":27276,"time":4551678,"powerup":"Health","player":10,"positionX":2898,"positionY":285,"type":"powerupAutoUse"}
         """
-        client = self.clients.getByCID(altitude_event['player'])
+        client = self.clients.getByCID(str(altitude_event['player']))
         if client:
             client.lastPosition = (altitude_event['positionX'], altitude_event['positionY'])
             return self.getEvent("EVT_CLIENT_ITEM_PICKUP", data=altitude_event["powerup"], client=client)
@@ -393,7 +397,7 @@ class AltitudeParser(Parser):
         {"port":27276,"velocityX":-8.62,"time":5166541,"powerup":"Homing Missile","player":0,"positionX":2060.43,
         "velocityY":0.75,"positionY":726.69,"type":"powerupUse"}
         """
-        client = self.clients.getByCID(altitude_event['player'])
+        client = self.clients.getByCID(str(altitude_event['player']))
         if client:
             client.lastPosition = (altitude_event['positionX'], altitude_event['positionY'])
             return self.getEvent("EVT_CUSTOM", data=altitude_event, client=client)
@@ -405,7 +409,7 @@ class AltitudeParser(Parser):
         {u'positionX': 1416.9, u'powerup': u'Bomb', u'player': 2, u'positionY': 522.83, u'time': 12243874, u'xp': 10,
         u'type': u'powerupDefuse', u'port': 27276}
         """
-        client = self.clients.getByCID(altitude_event['player'])
+        client = self.clients.getByCID(str(altitude_event['player']))
         if client:
             client.lastPosition = (altitude_event['positionX'], altitude_event['positionY'])
             if 'xp' in altitude_event: client.currentXP = int(altitude_event['xp'])
@@ -417,7 +421,7 @@ class AltitudeParser(Parser):
         Example :
         {"port":27276,"time":4927227,"player":1,"xp":50,"type":"goal","assister":-1}
         """
-        client = self.clients.getByCID(altitude_event['player'])
+        client = self.clients.getByCID(str(altitude_event['player']))
         if client:
             if 'xp' in altitude_event: client.currentXP = int(altitude_event['xp'])
             return self.getEvent("EVT_CLIENT_ACTION", data="goal", client=client)
@@ -428,7 +432,7 @@ class AltitudeParser(Parser):
         example :
         {u'target': u'base', u'player': 3, u'time': 11048551, u'xp': 31, u'type': u'structureDamage', u'port': 27276}
         """
-        attacker = self.clients.getByCID(altitude_event['player'])
+        attacker = self.clients.getByCID(str(altitude_event['player']))
         if not attacker:
             self.debug('No attacker')
             return
@@ -442,7 +446,7 @@ class AltitudeParser(Parser):
         Example :
         {u'target': u'turret', u'player': 3, u'time': 13534409, u'xp': 10, u'type': u'structureDestroy', u'port': 27276}
         """
-        client = self.clients.getByCID(altitude_event['player'])
+        client = self.clients.getByCID(str(altitude_event['player']))
         if client:
             if 'xp' in altitude_event:
                 client.currentXP = int(altitude_event['xp'])
@@ -454,7 +458,8 @@ class AltitudeParser(Parser):
         example :
         {u'pingByPlayer': {u'10': 138, u'7': 153, u'6': 0}, u'type': u'pingSummary', u'port': 27276, u'time': 4188098}
         """
-        self._last_ping_report = altitude_event['pingByPlayer']
+        self._last_ping_report = dict((str(cid), ping) for cid, ping in altitude_event['pingByPlayer'].items())
+        self._last_ping_report_time = time.time()
 
     def OnAltitudeConsoleCommandExecute(self, altitude_event):
         """
@@ -556,10 +561,16 @@ class AltitudeParser(Parser):
         occupy. On map change, a player A on slot 1 can leave making room for player B who
         connects on slot 1.
         """
-        # cannot be implemented as we have no means of retrieving the current player list
+        # we have no means of retrieving the current player list: rely on the last ping report
+        if self._last_ping_report_time is None:
+            return None  # no report yet: keep the current list
         connected_clients = self.getPlayerList()
         for c in self.clients.getList():
-            if c.cid not in connected_clients:
+            if c.cid in connected_clients:
+                continue
+            if c.connected_at >= self._last_ping_report_time:
+                connected_clients[c.cid] = c  # joined after the report
+            else:
                 c.disconnect()
         return connected_clients
     
@@ -709,7 +720,7 @@ class AltitudeParser(Parser):
         """
         Returns a dict having players' id for keys and players' ping for values
         """
-        return self._last_ping_report
+        return dict((cid, ping) for cid, ping in self._last_ping_report.items() if isinstance(ping, int))
 
     def getPlayerScores(self):
         """
@@ -823,6 +834,7 @@ class AltitudeParser(Parser):
         """
         client = self.clients.newClient(cid, **kwargs)
         client.data = {}
+        client.connected_at = time.time()
         client.lastPosition = None # (x, y) coordinates
         client.kills = None
         client.currentXP = None

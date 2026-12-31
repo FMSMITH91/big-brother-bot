@@ -84,7 +84,7 @@ python3 -m venv .venv
   | `state`, `exit_code` | `starting`, `running` or `stopped`; the exit code once stopped |
   | `written_at` | when the file was written: older than two intervals means B3 is hung or gone |
   | `b3.version`, `b3.commit`, `b3.parser`, `b3.started_at` | what is running |
-  | `game_log.ok`, `last_read_at`, `last_line_at`, `lines_parsed` | the log is read (a read in the last 120 s); the last line seen |
+  | `game_log.ok`, `last_read_at`, `last_line_at`, `lines_parsed` | the log is read (a read in the last 120 s); the last line seen. Games without a game log: `ok` and `last_read_at` say whether B3 is connected to the server's events |
   | `rcon.ok`, `last_ok_at`, `last_error`, `last_error_at` | `null` until the first reply; `false` on a wrong password or an error |
   | `database.ok` | the database connection is up |
   | `players.humans`, `players.bots` | connected players |
@@ -150,6 +150,9 @@ python3 -m venv .venv
 
   A wrong RCON password does not stop B3: it keeps reading the game log, and RCON also fails for a moment while the
   server changes maps.
+
+`SIGTERM` stops B3 with exit status 0, within 23 seconds at most even when the game server or the database does not
+answer. With `--restart` it is passed on to B3, which is then not started again.
 
 Run the test suite with:
 

@@ -1,9 +1,9 @@
 CREATE TABLE IF NOT EXISTS %s (
   id SERIAL PRIMARY KEY,
-  target_id SMALLINT NOT NULL DEFAULT '0',
-  killer_id SMALLINT NOT NULL DEFAULT '0',
-  kills SMALLINT NOT NULL DEFAULT '0',
-  retals SMALLINT NOT NULL DEFAULT '0',
-  FOREIGN KEY(target_id) REFERENCES clients(id),
-  FOREIGN KEY(killer_id) REFERENCES clients(id)
+  target_id INTEGER NOT NULL DEFAULT '0',
+  killer_id INTEGER NOT NULL DEFAULT '0',
+  kills INTEGER NOT NULL DEFAULT '0',
+  retals INTEGER NOT NULL DEFAULT '0'
 );
+CREATE INDEX ON %s (target_id);
+CREATE INDEX ON %s (killer_id);

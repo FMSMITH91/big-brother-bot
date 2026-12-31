@@ -27,8 +27,7 @@ Module implementing the Homefront protocol. Provide the Client class which
 creates a connection to a Homefront gameserver
 """
 
-import asyncore
-from b3.parsers.frostbite2.protocol import ThreadSafeDispatcherWithSend
+from b3.parsers.reconnect import ReconnectingDispatcher
 import socket
 import time
 
@@ -148,36 +147,28 @@ class Packet(object):
         return "[Message: %s], [Channel: %s], [Data: %s]" % (self.getMessageTypeAsStr(), self.getChannelTypeAsStr(), self.data)
 
 
-class Client(ThreadSafeDispatcherWithSend):
+class Client(ReconnectingDispatcher):
 
     def __init__(self, console, host, port, password, keepalive=False):
-        ThreadSafeDispatcherWithSend.__init__(self)
-        self.console = console
-        self._host = host
-        self._port = port
+        ReconnectingDispatcher.__init__(self, console, host, port, keepalive)
         self._password = password
-        self.keepalive = keepalive
         self._buffer_in = b''
         self.authed = False
         self.server_version = None
         self.last_pong_time = self.last_ping_time = time.time()
         self._handlers = set()
-        self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.connect( (self._host, self._port) )
+        self.open_connection()
         
     def handle_connect(self):
         self.console.verbose('now connected to Homefront gameserver')
         self.login()
-        self.ping()
-        pass
+        self._send(MessageType.CLIENT_PING, "PING")
 
     def handle_close(self):
         self.console.verbose('connection to Homefront gameserver closed')
-        self.close()
         self.authed = False
-        if self.keepalive:
-            self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.connect((self._host, self._port))
+        self._buffer_in = b''
+        self.connection_lost()
 
     def handle_read(self):
         data = self.recv(8192)
@@ -217,31 +208,31 @@ class Client(ThreadSafeDispatcherWithSend):
                 yield s[i:i + 2]
                 i += 2
         sha1_pass_bytes = sha1(self._password.encode('utf-8')).hexdigest()
-        self.command('PASS: "%s"' % ' '.join(twobytwo(sha1_pass_bytes.upper())))
+        self._send(MessageType.CLIENT_TRANSMISSION, 'PASS: "%s"' % ' '.join(twobytwo(sha1_pass_bytes.upper())))
 
     def ping(self):
         """
         Used to keep the connection alive.
         After 10 seconds of inactivity the server will drop the connection
         """
-        packet = Packet()
-        packet.message = MessageType.CLIENT_PING
-        packet.data = "PING"
-        try:
-            self.send(packet.encode())
-            self.last_ping_time = time.time()
-        except socket.error as e:
-            self.console.error(repr(e))
+        if self.connected:
+            self._send(MessageType.CLIENT_PING, "PING")
     
     def command(self, text):
         """
         Send command to server.
         """
+        if self.connected:
+            self._send(MessageType.CLIENT_TRANSMISSION, text)
+
+    def _send(self, message_type, text):
         packet = Packet()
-        packet.message = MessageType.CLIENT_TRANSMISSION
+        packet.message = message_type
         packet.data = text
         try:
             self.send(packet.encode())
+            if message_type == MessageType.CLIENT_PING:
+                self.last_ping_time = time.time()
         except socket.error as e:
             self.console.error(repr(e))
         
@@ -260,6 +251,7 @@ class Client(ThreadSafeDispatcherWithSend):
             self.last_pong_time = time.time()
         elif p.channel == ChannelType.SERVER and p.data == "AUTH: true":
             self.authed = True
+            self.logged_in()
         elif p.channel == ChannelType.SERVER and p.data.startswith("HELLO: "):
             self.server_version = p.data[7:]
             

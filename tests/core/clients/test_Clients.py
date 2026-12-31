@@ -118,6 +118,72 @@ class TestClients(B3TestCase):
         self.assertIsNotNone(self.clients.getByCID(1))
         self.assertIsNotNone(self.clients.getByCID(2))
 
+    def test_sync_without_reply_keeps_clients(self):
+        # the Quake 3 parsers return an empty dict when RCON does not answer (i.e. while the map changes)
+        with patch.object(self.console, 'sync', return_value={}):
+            self.clients.sync()
+        self.assertEqual([1, 2], sorted(self.clients))
+
+    def test_sync_with_an_empty_server(self):
+        # a parser which tells "no answer" (None) from "nobody there" ({}): a player who stays listed would give his
+        # identity to the next one on his slot
+        self.console.emptySyncIsReliable = True
+        with patch.object(self.console, 'sync', return_value=None):
+            self.clients.sync()
+        self.assertEqual([1, 2], sorted(self.clients))
+        with patch.object(self.console, 'sync', return_value={}):
+            self.clients.sync()
+        self.assertEqual([], list(self.clients))
+
+    def test_sync_switch_wins_over_the_default(self):
+        self.console._queryPlayerList = Mock()
+        self.console.emptySyncIsReliable = False
+        with patch.object(self.console, 'sync', return_value={}):
+            self.clients.sync()
+            self.assertEqual([1, 2], sorted(self.clients))
+            del self.console.emptySyncIsReliable
+            self.clients.sync()
+        self.assertEqual([], list(self.clients))
+
+    def test_sync_removes_missing_clients(self):
+        with patch.object(self.console, 'sync', return_value={1: self.clients[1]}), \
+                patch.object(self.console, 'queueEvent') as queueEvent:
+            self.clients.sync()
+        self.assertEqual([1], list(self.clients))
+        self.assertFalse(queueEvent.called)
+
+    def test_sync_while_players_join_and_leave(self):
+        joe, haxor = self.clients[1], self.clients[2]
+        joined = []
+
+        def sync():
+            # the reply of the server shows joe and haxor; then haxor leaves and two players join, one on his slot
+            joined.append(self.clients.newClient(3, guid='newcomer1', name='newcomer1'))
+            haxor.disconnect()
+            joined.append(self.clients.newClient(2, guid='newcomer2', name='newcomer2'))
+            return {1: joe, 2: haxor}
+
+        with patch.object(self.console, 'sync', side_effect=sync):
+            self.clients.sync()
+        self.assertEqual({1: joe, 2: joined[1], 3: joined[0]}, dict(self.clients))
+
+    def test_sync_does_not_bring_back_a_player_who_left(self):
+        joe, haxor = self.clients[1], self.clients[2]
+
+        def sync():
+            haxor.disconnect()
+            return {1: joe, 2: haxor}
+
+        with patch.object(self.console, 'sync', side_effect=sync):
+            self.clients.sync()
+        self.assertEqual([1], list(self.clients))
+
+    def test_authorizeClients_works_again_after_an_error(self):
+        self.clients._authorizing = True
+        with patch.object(self.console, 'authorizeClients', side_effect=OSError('no reply')):
+            self.clients._authorizeClients()
+        self.assertFalse(self.clients._authorizing)
+
 
 class TestClients_lookupByName(B3TestCase):
     """
@@ -132,6 +198,13 @@ class TestClients_lookupByName(B3TestCase):
         for i, name in enumerate(["O'Neil", 'Say "hi"', 'back\\slash', 'percent%', 'under_score', 'underXscore',
                                   'plain']):
             Client(console=self.console, guid='guid%s' % i, name=name).save()
+
+    def test_case_insensitive_on_every_storage(self):
+        # LIKE is case-sensitive on PostgreSQL: both sides must be lowered in the query itself
+        with patch.object(self.console.storage, 'query', wraps=self.console.storage.query) as query:
+            found = self.clients.lookupByName('PLAIN')
+        self.assertEqual(['plain'], [c.name for c in found])
+        self.assertIn('LOWER(name) LIKE LOWER(%s)', query.call_args[0][0])
 
     def names(self, needle):
         return sorted(c.name for c in self.clients.lookupByName(needle))

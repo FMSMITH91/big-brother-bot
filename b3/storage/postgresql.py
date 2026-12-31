@@ -91,12 +91,14 @@ class PostgresqlStorage(DatabaseStorage):
         # do not retry too soon because the MySQL server could
         # have connection troubles and we do not want to spam it
         if time() - self._lastConnectAttempt < self._reconnectDelay:
-            self.db = None
             self.console.bot('New PostgreSQL database connection requested but last connection attempt '
                              'failed less than %s seconds ago: exiting...' % self._reconnectDelay)
+            return None
         else:
             # close the active connection (if any)
             self.shutdown()
+            # until it succeeds this attempt counts as failed: the queries below must not connect again themselves
+            self._lastConnectAttempt = time()
             self.console.bot('Connecting to PostgreSQL database: %(protocol)s://%(user)s:******@%(host)s:%(port)s%(path)s...', self.dsnDict)
 
             try:
@@ -112,7 +114,6 @@ class PostgresqlStorage(DatabaseStorage):
                 self.db.set_client_encoding("UTF8")
 
                 self.console.bot('Successfully established a connection with PostgreSQL database')
-                self._lastConnectAttempt = 0
 
                 if self._consoleNotice:
                     self.console.screen.write('Connecting to DB : OK\n')
@@ -133,6 +134,9 @@ class PostgresqlStorage(DatabaseStorage):
                                               "database: %s. An attempt of creating tables automatically just failed: %s" %
                                               (b3.getAbsolutePath("@b3/sql/postgresql/b3.sql"), e), exitcode=b3.exitcodes.DATABASE)
                 self.widen_password_column()
+                if not self.status():
+                    raise Exception('connection lost while preparing the database')
+                self._lastConnectAttempt = 0
 
             except Exception as e:
                 self.console.error('Database connection failed: working in remote mode: %s - %s', e, extract_tb(sys.exc_info()[2]))

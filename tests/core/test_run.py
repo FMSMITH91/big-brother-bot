@@ -26,6 +26,9 @@ import argparse
 import io
 import os
 import shutil
+import signal
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -111,6 +114,24 @@ if __name__ == '__main__':
     unittest.main()
 
 
+class Test_find_config(unittest.TestCase):
+
+    def test_the_first_place_wins(self):
+        from unittest.mock import patch
+        folder = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder)
+        self.addCleanup(os.chdir, os.getcwd())
+        os.chdir(folder)
+        os.mkdir('conf')
+        for name in ('b3.ini', 'b3.xml', os.path.join('conf', 'b3.ini')):
+            open(name, 'w').close()
+        with patch('b3.run.HOMEDIR', os.path.join(folder, 'home')), patch('b3.run.sleep'), \
+                patch('b3.config.load', side_effect=SystemExit(0)) as load, redirect_stdout(io.StringIO()), \
+                self.assertRaises(SystemExit):
+            b3.run.run(argparse.Namespace(config=None))
+        load.assert_called_once_with('b3.ini')
+
+
 class Test_exit_codes(unittest.TestCase):
     """
     linuxgsm-panel request: one exit code per failure kind (b3/exitcodes.py), and the auto-restart loop must stop on
@@ -123,22 +144,54 @@ class Test_exit_codes(unittest.TestCase):
         self.assertEqual(len(codes), len(set(codes)))
         self.assertEqual((0, 230, 231, 232, 233), (ec.OK, ec.CONFIG, ec.GAME_LOG, ec.RCON, ec.DATABASE))
 
-    def test_autorestart_stops_on_final_codes(self):
+    def autorestart(self, *codes):
+        """
+        Run the auto-restart loop with real child processes exiting with each status in turn.
+        """
         from unittest.mock import patch
+        commands = [[sys.executable, '-S', '-c', 'raise SystemExit(%d)' % code] for code in codes]
+        real = subprocess.Popen
+        self.addCleanup(signal.signal, signal.SIGTERM, signal.getsignal(signal.SIGTERM))
+        with patch('subprocess.Popen', side_effect=lambda command: real(commands.pop(0))) as popen, \
+                patch('b3.run.sleep'), redirect_stdout(io.StringIO()) as out:
+            b3.run.run_autorestart([])
+        return popen.call_count, out.getvalue()
+
+    def test_autorestart_stops_on_final_codes(self):
         import b3.exitcodes as ec
         for code in (ec.CONFIG, ec.GAME_LOG, ec.RCON, ec.DATABASE):
-            with patch('subprocess.call', return_value=code) as call, patch('b3.run.sleep'), \
-                    redirect_stdout(io.StringIO()) as out:
-                b3.run.run_autorestart([])
-            self.assertEqual(1, call.call_count, code)
-            self.assertIn(ec.DESCRIPTIONS[code], out.getvalue())
+            count, output = self.autorestart(code)
+            self.assertEqual(1, count, code)
+            self.assertIn(ec.DESCRIPTIONS[code], output)
 
     def test_autorestart_restarts_on_221(self):
-        from unittest.mock import patch
-        with patch('subprocess.call', side_effect=[221, 0]) as call, patch('b3.run.sleep'), \
-                redirect_stdout(io.StringIO()):
-            b3.run.run_autorestart([])
-        self.assertEqual(2, call.call_count)
+        self.assertEqual(2, self.autorestart(221, 0)[0])
+
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX signals')
+    def test_autorestart_forwards_sigterm(self):
+        # the TERM signal of "kill" or "docker stop" reaches the auto-restart process only: B3 kept running without it
+        child = """
+import os, signal, time
+def stop(*a):
+    # not print(): the signal may arrive while the main code is still inside it
+    os.write(1, b'CHILD STOPPED\\n')
+    os._exit(221)
+signal.signal(signal.SIGTERM, stop)
+print('READY', flush=True)
+time.sleep(15)
+"""
+        script = """
+import sys, b3.run
+b3.run.autorestart_command = lambda args=None: [sys.executable, '-S', '-c', sys.argv[1]]
+b3.run.run_autorestart()
+"""
+        process = subprocess.Popen([sys.executable, '-W', 'ignore', '-c', script, child], stdout=subprocess.PIPE,
+                                   universal_newlines=True, cwd=os.path.dirname(os.path.dirname(b3.__file__)))
+        self.addCleanup(process.stdout.close)
+        self.assertEqual('READY', process.stdout.readline().strip())
+        process.terminate()
+        self.assertEqual('CHILD STOPPED', process.stdout.readline().strip())
+        self.assertEqual(0, process.wait(10))  # and B3 is not started again, whatever its status
 
 
 class Test_version_commit(unittest.TestCase):

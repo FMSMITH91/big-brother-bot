@@ -362,10 +362,46 @@ class DBUpdate(object):
         try:
             self.config = b3.config.MainConfig(b3.config.load(config))
             if self.config.analyze():
-                raise b3.config.ConfigFileNotValid
+                raise b3.config.ConfigFileNotValid('invalid configuration file specified')
         except b3.config.ConfigFileNotValid:
             console_exit('ERROR: configuration file not valid (%s): edit it to fix the problem.\n%s' % (
                 config, b3.config_help()))
+
+    @staticmethod
+    def update_needed(storage, version):
+        """
+        Tell whether a database still lacks what the update script of a B3 version changes. This looks at the tables
+        themselves: a database may have been created by any B3 version, and running an old script on newer tables
+        can undo later changes.
+        :param storage: the initialized storage module
+        :param version: the version of the update script
+        """
+        def column_length(column):
+            cursor = storage.query('SELECT CHARACTER_MAXIMUM_LENGTH AS len FROM information_schema.COLUMNS WHERE '
+                                   "TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clients' AND COLUMN_NAME = %s", (column,))
+            length = cursor.getValue('len')
+            cursor.close()
+            return int(length or 0)
+
+        def has_guest_group():
+            cursor = storage.query('SELECT id FROM `groups` WHERE id = 0')
+            found = not cursor.EOF
+            cursor.close()
+            return found
+
+        if storage.protocol != 'mysql':
+            return True
+        if version == '1.3.0':
+            return column_length('guid') < 36
+        if version == '1.6.0':
+            return not has_guest_group()
+        if version == '1.7.0':
+            return 'ipaliases' not in storage.getTables()
+        if version == '1.8.1':
+            return 'data' not in storage.getTables()
+        if version == '1.9.0':
+            return column_length('login') < 255
+        return True  # 1.10.0 changes the same rows in the same way each time
 
     def run(self):
         """
@@ -395,6 +431,8 @@ class DBUpdate(object):
                 sql = b3.getAbsolutePath('@b3/sql/%s/b3-update-%s.sql' % (storage.protocol, update_version))
                 if os.path.isfile(sql):
                     try:
+                        if not self.update_needed(storage, update_version):
+                            return
                         print('>>> updating database to version %s' % update_version)
                         sleep(.5)
                         storage.queryFromFile(sql)

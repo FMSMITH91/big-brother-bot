@@ -44,7 +44,7 @@ F_CUSTOM_GREETING = 32
 
 # variables a player can use in his custom greeting (as $name, $maxLevel, ...)
 GREETING_VARIABLES = ('name', 'maxLevel', 'group', 'connections')
-GREETING_MAX_LENGTH = 255
+GREETING_MAX_LENGTH = 128  # length of the clients.greeting database column
 # greetings are stored with %(var)s placeholders: only plain %(var)s and %% are ever interpreted when rendering,
 # any other %-format directive (width, precision, flags...) is left as literal text so it cannot be abused
 _GREETING_TOKEN_RE = re.compile(r'%(?:\((\w+)\)s|%)')
@@ -296,6 +296,20 @@ class WelcomePlugin(b3.plugin.Plugin):
         }
 
     @staticmethod
+    def save_greeting(client, greeting):
+        """
+        Save a client greeting. The previous greeting is restored when the database refuses the new one: every later
+        save of the client (group change, ban...) would fail too.
+        """
+        previous = client.greeting
+        client.greeting = greeting
+        try:
+            client.save()
+        except Exception:
+            client.greeting = previous
+            raise
+
+    @staticmethod
     def prepare_greeting(data):
         """
         Convert a greeting typed by a player (using $var placeholders) into its stored form.
@@ -329,8 +343,7 @@ class WelcomePlugin(b3.plugin.Plugin):
         [<greeting>] - set or list your greeting (use 'none' to remove)
         """
         if data.lower() == 'none':
-            client.greeting = ''
-            client.save()
+            self.save_greeting(client, '')
             client.message(self.getMessage('greeting_cleared'))
         elif data:
             prepared_data = self.prepare_greeting(data)
@@ -339,8 +352,7 @@ class WelcomePlugin(b3.plugin.Plugin):
                 client.message('^7Your greeting is too long')
             else:
                 client.message('Greeting Test: %s' % self.render_greeting(prepared_data, self.get_greeting_info(client)))
-                client.greeting = prepared_data
-                client.save()
+                self.save_greeting(client, prepared_data)
                 client.message(self.getMessage('greeting_changed', data))
                 return True
         else:

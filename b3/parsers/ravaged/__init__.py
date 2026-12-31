@@ -585,10 +585,8 @@ class RavagedParser(Parser):
     def do_tempban(self, client, duration=2, reason=None):
         # kickban <steamid> reason <days>
         days = float(time2minutes(duration)) / 1440.0
-        if reason:
-            self.output.write('kickban %s "%s" %s' % (client.guid, reason, days))
-        else:
-            self.output.write('kickban %s "%s"' % (client.guid, days))
+        # the duration is the 3rd parameter: without a reason it would be taken for the reason
+        self.output.write('kickban %s "%s" %s' % (client.guid, reason or 'banned', days))
 
     def do_unban(self, client):
         # unban <steamid>
@@ -692,6 +690,7 @@ class RavagedParser(Parser):
         ravagedDispatcher_logger.setLevel(logging.WARNING)
 
         while self.working:
+            self.runTick(reading=bool(self._serverConnection and self._serverConnection.connected))
             if not self._serverConnection or not self._serverConnection.connected:
                 try:
                     self.setup_game_connection()
@@ -741,6 +740,7 @@ class RavagedParser(Parser):
             # If !die or !restart was called, then  we have the lock only after parser.handleevent Thread releases it
             # and set self.working = False and this is one way to get this code is executed.
             # Else there was an unhandled exception above and we end up here. We get the lock instantly.
+            self.stopHealth(self.exitcode)
             self.output.frostbite_server = None
 
             # The Frostbite connection is running its own thread to communicate with the game server. We need to tell

@@ -26,7 +26,7 @@ import operator
 from b3.clients import Client, Group
 from unittest.mock import Mock, patch, ANY
 from b3 import TEAM_UNKNOWN, TEAM_RED, TEAM_BLUE
-from b3.clients import Alias, IpAlias
+from b3.clients import Alias, ClientBan, IpAlias
 import unittest
 from tests import B3TestCase
 
@@ -141,6 +141,109 @@ class Test_Client(B3TestCase):
         self.assertEqual(aliasFoo.ip, "9.5.4.4")
         self.assertEqual(aliasFoo.numUsed, 9)
 
+
+
+class Test_exactName(B3TestCase):
+    """
+    exactName is the name as the game server writes it: the Quake 3 parsers find out who wrote a chat line with it.
+    """
+
+    def test_colours_survive_authentication(self):
+        for stored in ('Old', 'Admin', None):  # known under another name, under the same one, unknown
+            guid = 'guid%s' % stored
+            if stored:
+                Client(console=self.console, guid=guid, name=stored).save()
+            client = Client(console=self.console, cid='1', guid=guid, name='^1Admin')
+            self.assertTrue(client.auth())
+            self.assertEqual(('Admin', '^1Admin^7'), (client.name, client.exactName), stored)
+
+    def test_change_of_colours_only(self):
+        client = Client(console=self.console, cid='1', guid='someguid', name='^1Joe')
+        self.assertTrue(client.auth())
+        with patch.object(self.console, 'queueEvent') as queueEvent, patch.object(client, 'makeAlias') as makeAlias:
+            client.name = '^2J^3oe'
+            self.assertEqual(('Joe', '^2J^3oe^7'), (client.name, client.exactName))
+            client.name = 'Joe'
+            self.assertEqual(('Joe', 'Joe^7'), (client.name, client.exactName))
+        self.assertFalse(queueEvent.called or makeAlias.called)
+
+
+class Test_auth_database_errors(B3TestCase):
+    """
+    A database error while a player is authenticated must neither lock him out until he reconnects nor make a new
+    player of him.
+    """
+
+    def setUp(self):
+        B3TestCase.setUp(self)
+        known = Client(console=self.console, guid='knownguid', name='old name', ip='1.1.1.1')
+        known.save()
+        self.known_id = known.id
+        self.client = Client(console=self.console, cid='4', guid='knownguid', name='^1new name', ip='2.2.2.2')
+
+    def check_retry(self):
+        self.assertFalse(self.client.authed)
+        self.assertFalse(self.client.authorizing)
+        self.assertEqual(('new name', '^1new name^7', '2.2.2.2'),
+                         (self.client.name, self.client.exactName, self.client.ip))
+        self.assertTrue(self.client.auth())
+        self.assertEqual(self.known_id, self.client.id)
+        self.assertEqual(('new name', '2.2.2.2'), (self.client.name, self.client.ip))
+        self.assertEqual(1, self.console.storage.getCounts()['clients'])
+
+    def test_error_while_loading(self):
+        # not a KeyError: the storage did not say that this player is unknown
+        with patch.object(self.console.storage, 'getClient', side_effect=OSError('database is locked')), \
+                patch.object(self.console.storage, 'setClient') as setClient:
+            self.assertFalse(self.client.auth())
+        self.assertFalse(setClient.called)
+        self.check_retry()
+
+    def test_error_while_saving(self):
+        with patch.object(self.console.storage, 'setClient', side_effect=OSError('database is locked')):
+            self.assertFalse(self.client.auth())
+        self.check_retry()
+
+    def test_error_while_checking_the_bans(self):
+        with patch.object(self.console.storage, 'numPenalties', side_effect=OSError('database is locked')):
+            self.assertFalse(self.client.auth())
+        self.check_retry()
+
+    def join(self, cid, guid):
+        self.console.clients.newClient(cid, guid=guid, name=guid, ip='3.3.3.3')
+        return self.console.clients.getByCID(cid)
+
+    def test_main_loop_tries_again(self):
+        with patch.object(self.console.storage, 'getClient', side_effect=OSError('database is locked')):
+            client = self.join('5', 'knownguid')
+            client.auth()
+            self.console._lastAuthRetry = 0
+            self.console.runTick()  # still down
+        self.assertFalse(client.authed)
+        self.console.runTick()  # too early
+        self.assertFalse(client.authed)
+        self.console._lastAuthRetry = 0
+        self.console.runTick()
+        self.assertTrue(client.authed)
+        self.assertEqual(self.known_id, client.id)
+
+    def test_main_loop_checks_the_bans_after_an_outage(self):
+        ClientBan(clientId=self.known_id, adminId=0, reason='test', timeExpire=-1).save(self.console)
+        with patch.object(self.console.storage, 'numPenalties', side_effect=OSError('database is locked')):
+            client = self.join('5', 'knownguid')
+            client.auth()
+        self.console._lastAuthRetry = 0
+        with patch.object(client, 'reBan') as reBan:
+            self.console.runTick()
+        self.assertEqual(1, reBan.call_count)
+
+    def test_main_loop_leaves_unverified_players_alone(self):
+        client = self.join('5', 'unverified')
+        client.authed = False  # as BattlEye does until the server has verified the guid
+        self.console._lastAuthRetry = 0
+        with patch.object(client, 'auth') as auth:
+            self.console.runTick()
+        self.assertFalse(auth.called)
 
 
 class Test_Client_groups(B3TestCase):

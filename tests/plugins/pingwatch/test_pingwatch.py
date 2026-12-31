@@ -117,3 +117,18 @@ class Pingwatch_test(B3TestCase):
         self.mod.clearMessageHistory()
         self.mod.says('!ci')
         self.assertEqual(['Missing data, try !help ci'], self.mod.message_history)
+
+    def tabs(self):
+        return [t for t in self.console.cron._tabs.values() if getattr(t, 'plugin', None) is self.p]
+
+    def test_reload_applies_the_interval(self):
+        self.assertEqual([[0, 30]], [t.second for t in self.tabs()])
+        self.conf.set('settings', 'interval', '20')
+        self.p.onLoadConfig()
+        self.assertEqual([[0, 20, 40]], [t.second for t in self.tabs()])
+
+    def test_reload_with_an_invalid_interval_keeps_the_crontab(self):
+        self.conf.set('settings', 'interval', '0')
+        with self.assertRaises(ValueError):
+            self.p.onLoadConfig()
+        self.assertEqual([[0, 30]], [t.second for t in self.tabs()])

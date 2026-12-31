@@ -26,6 +26,7 @@ from textwrap import dedent
 from unittest.mock import Mock, patch, call
 
 from b3.config import CfgConfigParser
+from b3.fake import FakeClient
 from b3.plugins.punkbuster import PunkbusterPlugin
 from tests import B3TestCase
 
@@ -94,7 +95,7 @@ class Test_rebuild_bans_remote(B3TestCase):
         self.assertEqual(1, len(self.uploaded))
         cmd, data = self.uploaded[0]
         self.assertEqual('STOR /pb/pbbans.dat', cmd)
-        self.assertIn('"Joë" "11.22.33.44" cheat'.encode('utf-8'), data)
+        self.assertIn('"Joë" "11.22.33.44" "cheat" ""'.encode('utf-8'), data)
         self.assertIn(b'"Bob" "22.33.44.55"', data)
         debug_mock.assert_any_call('uploaded pbbans.dat to FTP server successfully')
         self.console.write.assert_has_calls([call('PB_SV_BanEmpty'), call('PB_SV_BanLoad')])
@@ -126,3 +127,42 @@ class Test_rebuild_bans_remote(B3TestCase):
         client = Mock()
         self.p.cmd_pbbuildbans(None, client)
         client.message.assert_called_once_with('^3PunkBuster: ^1failed to upload the ban file: check the B3 log')
+
+
+class Test_rebuild_bans_query(B3TestCase):
+
+    def test_bans_are_read_from_the_database(self):
+        # the query used && which only MySQL understands: run it for real (SQLite)
+        conf = CfgConfigParser()
+        conf.loadFromString("[settings]\nbans_file: ftp://u:p@127.0.0.1/pbbans.dat\nrebuild_bans: 0\n")
+        p = PunkbusterPlugin(self.console, conf)
+        p.onLoadConfig()
+        for name, reason in (('Bob', 'cheat'), ('Joe', None)):
+            client = FakeClient(self.console, name=name, guid=name + 'guid', pbid=name * 5)
+            client.save()
+            if reason:
+                client.ban(reason)
+        with patch.object(p, '_upload_bans_file', return_value=True) as upload:
+            self.assertEqual(1, p.rebuild_bans())
+        self.assertIn(b'BobBobBobBobBob "Bob" "" "cheat" ""', upload.call_args[0][0].read())
+
+    def test_reload_from_ftp_to_local_file(self):
+        conf = CfgConfigParser()
+        conf.loadFromString("[settings]\nbans_file: ftp://u:p@127.0.0.1/pbbans.dat\nrebuild_bans: 0\n")
+        p = PunkbusterPlugin(self.console, conf)
+        p.onLoadConfig()
+        self.assertTrue(p._remoteBansFile)
+        conf.set('settings', 'bans_file', '/tmp/pbbans.dat')
+        p.onLoadConfig()
+        self.assertFalse(p._remoteBansFile)
+
+    def test_day_of_week(self):
+        # 0 and 7 are Sunday, as in the crontab documentation the config file refers to
+        for dow, expected in (('0', [6]), ('7', [6]), ('1', [0]), ('1-5', [0, 1, 2, 3, 4]), ('*', list(range(7)))):
+            conf = CfgConfigParser()
+            conf.loadFromString("[settings]\nbans_file: ftp://u:p@127.0.0.1/pbbans.dat\nrebuild_bans: 30 4 * * %s\n" % dow)
+            p = PunkbusterPlugin(self.console, conf)
+            p.onLoadConfig()
+            # tm_wday: 0 is Monday
+            days = [d for d in range(7) if p._cronTab.match((2026, 12, 28, 4, 30, 0, d, 1, 0))]
+            self.assertEqual(expected, days, dow)

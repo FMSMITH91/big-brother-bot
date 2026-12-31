@@ -84,6 +84,10 @@ class PingwatchPlugin(b3.plugin.Plugin):
             self.error('could not load settings/max_ping_duration config value: %s' % e)
             self.debug('using default value (%s) for settings/max_ping_duration' % self._maxPingDuration)
 
+        if self._cronTab:
+            # configuration reloaded on a running plugin: apply the new interval
+            self._schedule_check()
+
     def onStartup(self):
         """
         Initialize plugin.
@@ -107,12 +111,17 @@ class PingwatchPlugin(b3.plugin.Plugin):
                 if func:
                     self._adminPlugin.registerCommand(self, cmd, level, func, alias)
 
-        # remove existing crontab
+        self._schedule_check()
+
+    def _schedule_check(self):
+        """
+        (Re)install the crontab checking the pings.
+        """
+        # raises an exception if the interval is not valid: the existing crontab must still be there then
+        crontab = b3.cron.PluginCronTab(self, self.check, '*/%s' % self._interval)
         if self._cronTab:
             self.console.cron - self._cronTab
-
-        # setup the new crontab
-        self._cronTab = b3.cron.PluginCronTab(self, self.check, '*/%s' % self._interval)
+        self._cronTab = crontab
         self.console.cron + self._cronTab
 
     ####################################################################################################################

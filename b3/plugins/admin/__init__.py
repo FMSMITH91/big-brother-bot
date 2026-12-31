@@ -662,7 +662,8 @@ class AdminPlugin(b3.plugin.Plugin):
             try:
                 command = self._commands[cmd.lower()]
             except KeyError:
-                spell_check = self.get_cmdSoundingLike(cmd, event.client)
+                # looking for similar names is expensive: not for somebody who may not run any command yet
+                spell_check = event.client.authed and self.get_cmdSoundingLike(cmd, event.client)
                 _msg = self.getMessage('unknown_command', cmd)
                 if spell_check:
                     _msg += '. Did you mean %s%s?' % (event.data[:1], spell_check)
@@ -1237,6 +1238,11 @@ class AdminPlugin(b3.plugin.Plugin):
             client.message(self.getMessage('group_unknown', {'group_name': groupname}))
             return
 
+        if not group.level:
+            # mask level 0 means "not masked"
+            client.message('^7Cannot mask as %s: choose a group of level 1 or higher' % group.name)
+            return
+
         sclient.maskLevel = group.level
         sclient.save()
 
@@ -1567,10 +1573,13 @@ class AdminPlugin(b3.plugin.Plugin):
     @staticmethod
     def isIdentified(client):
         """
-        Return True if B3 knows who the client is (authenticated, with a guid): only such a client may have its groups
-        or mask level changed and saved.
+        Return True if B3 knows who the client is: only such a client may have its groups or mask level changed and
+        saved. A connected client must be authenticated. A client who is not connected (no slot number: looked up with
+        @id) is identified by his database record.
         """
-        return bool(client and client.authed and client.guid)
+        if not client or not client.guid:
+            return False
+        return bool(client.authed or (client.cid is None and client.id))
 
     def refuseUnidentified(self, sclient, client):
         """
@@ -1586,6 +1595,17 @@ class AdminPlugin(b3.plugin.Plugin):
         return True
 
     @staticmethod
+    def clearGroups(sclient):
+        """
+        Remove a client about to be banned from all his groups.
+        A client B3 did not identify has no database record yet: he has no groups to lose, and saving him would create
+        a record with an empty guid (the 2nd one breaks the unique key, and the ban would never be issued).
+        """
+        if sclient.id:
+            sclient.groupBits = 0
+            sclient.save()
+
+    @staticmethod
     def canChangeGroupsOf(sclient, client):
         """
         Return True if client may change the groups of sclient: the client must outrank the target (superadmins
@@ -1598,12 +1618,19 @@ class AdminPlugin(b3.plugin.Plugin):
             return True
         return sclient.realMaxLevel < client.maxLevel
 
+    @staticmethod
+    def isClientPattern(text):
+        """
+        Tell whether the text can designate a player: a slot number, or at least 2 characters of a name or @id.
+        """
+        return len(text) > 1 or text in '0123456789'
+
     def cmd_putgroup(self, data, client, cmd=None):
         """
         <client> <group> - add a client to a group
         """
-        m = re.match('^(.{2,}) ([a-z][a-z0-9]+)$', data, re.I)
-        if not m:
+        m = re.match('^(.+) ([a-z][a-z0-9]+)$', data, re.I)
+        if not m or not self.isClientPattern(m.group(1)):
             client.message(self.getMessage('invalid_parameters'))
             return
 
@@ -1639,8 +1666,8 @@ class AdminPlugin(b3.plugin.Plugin):
         """
         <client> <group> - remove a client from a group
         """
-        m = re.match('^([^ ]{2,}) ([a-z]+)$', cid)
-        if not m:
+        m = re.match('^([^ ]+) ([a-z]+)$', cid)
+        if not m or not self.isClientPattern(m.group(1)):
             client.message(self.getMessage('invalid_parameters'))
         else:
         
@@ -1970,8 +1997,7 @@ class AdminPlugin(b3.plugin.Plugin):
                 else:
                     self.console.say(self.getMessage('ban_denied', client.exactName, sclient.exactName))
             else:
-                sclient.groupBits = 0
-                sclient.save()
+                self.clearGroups(sclient)
                 sclient.ban(reason, keyword, client)
 
         elif re.match('^[0-9]+$', cid):
@@ -2004,8 +2030,7 @@ class AdminPlugin(b3.plugin.Plugin):
                 else:
                     self.console.say(self.getMessage('ban_denied', client.exactName, sclient.exactName))
             else:
-                sclient.groupBits = 0
-                sclient.save()
+                self.clearGroups(sclient)
                 duration = self.config.getDuration('settings', 'ban_duration')
                 sclient.tempban(reason, keyword, duration, client)
 
@@ -2086,7 +2111,7 @@ class AdminPlugin(b3.plugin.Plugin):
         <name> <command> - run a command as a different user
         """
         m = self.parseUserCmd(data)
-        if not m or m[1] == '':
+        if not m or not m[1]:
             client.message(self.getMessage('invalid_parameters'))
         else:
             sclient = self.findClientPrompt(m[0], client)
@@ -2155,7 +2180,7 @@ class AdminPlugin(b3.plugin.Plugin):
         <name> <notice> - add a good/bad behavior note for the player
         """
         m = self.parseUserCmd(data)
-        if not m or m[0] == '' or m[1] == '':
+        if not m or not m[0] or not m[1]:
             client.message(self.getMessage('invalid_parameters'))
         else:
             cid, notice = m

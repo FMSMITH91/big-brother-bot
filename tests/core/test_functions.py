@@ -76,6 +76,34 @@ class TestSplitDSN(unittest.TestCase):
                             {'protocol': 'mysql', 'host': 'localhost', 'user': 'b3',
                              'path': '/b3', 'password': '', 'port': 3406})
 
+    def test_password_with_at_signs(self):
+        def parse(url):
+            dsn = functions.splitDSN(url)
+            return dsn['user'], dsn['password'], dsn['host'], dsn['path']
+        self.assertEqual(('b3', 'p@ss', 'db.example', '/b3'), parse('mysql://b3:p@ss@db.example/b3'))
+        self.assertEqual(('b3', '@p@@', 'db.example', '/b3'), parse('mysql://b3:@p@@@db.example/b3'))
+        # these worked before and mean the same
+        self.assertEqual(('b3', 'pa/s#s?', 'db.example', '/b3'), parse('mysql://b3:pa/s#s?@db.example/b3'))
+        self.assertEqual(('b3', 'p%40ss', 'db.example', '/b3'), parse('mysql://b3:p%40ss@db.example/b3'))
+        self.assertEqual(('u', 'p', 'host', '/logs/a@b.log'), parse('ftp://u:p@host/logs/a@b.log'))
+
+
+class Test_corrent_spell(unittest.TestCase):
+
+    def test_suggestions(self):
+        words = 'help map kick tempban'
+        for typed, expected in (('hzlp', 'help'), ('mip', 'map'), ('kcik', 'kick'), ('tmpbn', 'tempban'),
+                                ('help', False), ('zzzzzz', False), ('', False)):
+            self.assertEqual(expected, functions.corrent_spell(typed, words), typed)
+
+    def test_cost_does_not_grow_with_the_word(self):
+        # unknown commands are typed by players: this took over 5 seconds for 100 letters
+        import time
+        start = time.process_time()
+        self.assertFalse(functions.corrent_spell('qx' * 50, 'help map kick tempban'))
+        self.assertLess(time.process_time() - start, 0.5)
+
+
 class TestFuzziGuidMatch(unittest.TestCase):
     def test_1(self):
         self.assertTrue(functions.fuzzyGuidMatch( '098f6bcd4621d373cade4e832627b4f6', '098f6bcd4621d373cade4e832627b4f6'))
@@ -253,6 +281,12 @@ class Test_hide_url_password(unittest.TestCase):
                          functions.hide_url_password('ftp://user:s3cr3t@example.com:21/games_mp.log'))
         self.assertEqual('sftp://b3:******@host/path/to/log',
                          functions.hide_url_password('sftp://b3:p%40ss@host/path/to/log'))
+
+    def test_any_password_splitDSN_accepts_is_masked(self):
+        for password in ('pa#ss', 'pa/ss', 'pa?ss', 'p@ss', '[pass'):
+            url = 'ftp://user:%s@example.com/logs/a@b.log' % password
+            self.assertEqual(password, functions.splitDSN(url)['password'])
+            self.assertEqual('ftp://user:******@example.com/logs/a@b.log', functions.hide_url_password(url))
 
     def test_url_without_password_is_unchanged(self):
         self.assertEqual('http://example.com/games_mp.log', functions.hide_url_password('http://example.com/games_mp.log'))

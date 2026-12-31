@@ -293,6 +293,10 @@ class CensorPlugin(b3.plugin.Plugin):
         Check a client for a badname
         :param client: The client to check
         """
+        if not self.isEnabled():
+            # this may be the scheduled check: the plugin may have been disabled in the meantime
+            return
+
         if not client.connected:
             self.debug('client not connected')
             return

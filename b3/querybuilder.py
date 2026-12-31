@@ -192,9 +192,10 @@ class QueryBuilder(object):
             elif field[0] == '%':
                 return SQL("`" + field[1:].strip() + "` LIKE %s", ['%' + str(value)])
             elif field[0] == '&':
-                return SQL("`" + field[1:].strip() + "` & %s", [value])
+                # compared with 0: PostgreSQL only accepts a boolean in a WHERE clause
+                return SQL("(`" + field[1:].strip() + "` & %s) <> 0", [value])
             elif field[0] == '|':
-                return SQL("`" + field[1:].strip() + "` | %s", [value])
+                return SQL("(`" + field[1:].strip() + "` | %s) <> 0", [value])
 
         return SQL("`" + field + "` = %s", [value])
 

@@ -27,6 +27,8 @@ __version__ = '1.7.2'
 
 import sys
 import logging
+import threading
+import time
 
 from logging import handlers
 from logging import CRITICAL, ERROR, INFO, WARNING, DEBUG
@@ -145,19 +147,48 @@ class STDErrLogger:
         :param logger: The logger object instance
         """
         self.logger = logger
+        self._writing = threading.local()
 
     def write(self, msg):
         """
         Write a message in the logger with severity 'ERROR'
         :param msg: The message to write
         """
-        self.logger.error('STDERR %r' % msg)
+        if getattr(self._writing, 'active', False):
+            # a log handler failed to log this very message and reports it on sys.stderr, that is here: drop it
+            return
+        self._writing.active = True
+        try:
+            self.logger.error('STDERR %r' % msg)
+        finally:
+            self._writing.active = False
 
     def flush(self):
         """
         No-op: needed because Python 3 code (and the interpreter itself) calls sys.stderr.flush().
         """
         pass
+
+
+class LogFileHandler(handlers.RotatingFileHandler):
+    """
+    The b3.log handler. When the file cannot be written (disk full...) B3 keeps running without it.
+    """
+    _lastNotice = None
+
+    def handleError(self, record):
+        """
+        Say it on the real stderr, at most once a minute: sys.stderr is redirected to this very log.
+        """
+        now = time.monotonic()
+        if self._lastNotice is not None and now - self._lastNotice < 60:
+            return
+        self._lastNotice = now
+        try:
+            sys.__stderr__.write('B3 cannot write to its log file %s: %s\n' % (self.baseFilename, sys.exc_info()[1]))
+            sys.__stderr__.flush()
+        except Exception:
+            pass  # no console, or the disk it is redirected to is full too
 
 
 logging.setLoggerClass(OutputHandler)
@@ -179,7 +210,7 @@ def getInstance(logfile='b3.log', loglevel=21, logsize=10485760, log2console=Fal
 
         # FILE HANDLER
         file_formatter = logging.Formatter('%(asctime)s %(levelname)s %(message)r', '%y%m%d %H:%M:%S')
-        handler = handlers.RotatingFileHandler(logfile, maxBytes=logsize, backupCount=5, encoding="UTF-8")
+        handler = LogFileHandler(logfile, maxBytes=logsize, backupCount=5, encoding="UTF-8")
         handler.doRollover()
         handler.setFormatter(file_formatter)
 

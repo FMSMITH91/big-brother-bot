@@ -40,10 +40,10 @@ from b3.functions import getCmd
 from b3.functions import soundex
 from b3.functions import levenshteinDistance
 from configparser import NoOptionError
+from b3.parsers.frostbite2.protocol import CommandError
 from b3.parsers.frostbite2.protocol import CommandFailedError
 from b3.parsers.frostbite2.util import MapListBlock
 from b3.parsers.frostbite2.util import PlayerInfoBlock
-from b3.parsers.bf3 import GAME_MODES_NAMES
 from b3.parsers.bf3 import GUNMASTER_WEAPONS_PRESET_BY_INDEX
 from functools import reduce
 
@@ -1352,7 +1352,7 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
                 # set cvar
                 try:
                     self.console.write((m.group('cvar'), m.group('value')))
-                except CommandFailedError as err:
+                except CommandError as err:
                     self._sendMessage(client, 'Error "%s" received at line %s when sending "%s" to server' % (err.message, line_index, line))
             else:
                 # read cvar
@@ -1360,20 +1360,24 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
                     result = self.console.write((m.group('cvar'),))
                     if len(result):
                         self._sendMessage(client, ("%s is \"%s\"" % (m.group('cvar'), result[0])))
-                except CommandFailedError as err:
+                except CommandError as err:
                     self._sendMessage(client, 'Error "%s" received at line %s when sending "%s" to server' % (err.message, line_index, m.group('cvar')))
 
         if len(map_item_matches):
-            self.console.write(('mapList.clear',)) # clear current in-memory map rotation list
+            try:
+                self.console.write(('mapList.clear',)) # clear current in-memory map rotation list
+            except CommandError as err:
+                self._sendMessage(client, "Error clearing the map rotation list, maps not loaded: %s" % err.message)
+                return
             for line_index, line, m in map_item_matches:
                 try:
                     self.console.write(('mapList.add', m.group('map_id'), m.group('gamemode'), m.group('num_rounds')))
-                except CommandFailedError as err:
+                except CommandError as err:
                     self._sendMessage(client, "Error adding map \"%s\" on line %s : %s" % (line, line_index, err.message))
             try:
                 self.console.write(('mapList.save',)) # write current in-memory map list to server config file so if the server restarts our list is recovered.
                 self._sendMessage(client, "New map rotation list written to disk.")
-            except CommandFailedError as err:
+            except CommandError as err:
                 self._sendMessage(client, "Error writing map rotation list to disk. %s" % err.message)
 
         self._sendMessage(client, ("config \"%s\" loaded" % config_name))
@@ -1437,14 +1441,13 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
             self.debug('Gametype Config: %s' % self._next_gametype)
         else:
             #get next map and gametype
-            next_map_gametype = self.console.getNextMap()
-            p = next_map_gametype.split('(')
-            next_mapName = p[0].strip()
-            next_mapName = self.console.getHardName(next_mapName)
-
-            game_modes_names_inverse = dict((GAME_MODES_NAMES[k], k) for k in GAME_MODES_NAMES)
-            next_gameType = p[1][:-1].strip()
-            next_gameType = game_modes_names_inverse[next_gameType]
+            maps = self.console.getFullMapRotationList()
+            if len(maps):
+                map_indices = self.console.write(('mapList.getMapIndices',))
+                next_map = maps[int(map_indices[1])]
+                next_mapName, next_gameType = next_map['name'], next_map['gamemode']
+            else:
+                next_mapName, next_gameType = self.console.game.mapName, self.console.game.gameType
 
             self._next_typeandmap = 'b3_%s_%s' % (next_gameType.lower(), next_mapName.lower())
             self.debug('Type and Map Config for Next Map: %s' % self._next_typeandmap)
@@ -1522,6 +1525,14 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
         """
         Perform Auto balance to keep teams balanced
         """
+        try:
+            self._balance_teams()
+        finally:
+            # the crontab runs only once: always plan the next check
+            self._run_autobalancer = False
+            self.start_autobalance_cron()
+
+    def _balance_teams(self):
         clients = self.console.clients.getList()
         team1, team2 = self.count_teams(clients)
         self.set_swap_threshold(team1+team2)
@@ -1559,9 +1570,6 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
                     players_to_move = team2more//2
                     self.auto_move_players( 2, players_to_move)
 
-        self._run_autobalancer = False
-        self.start_autobalance_cron()
-
     def auto_move_players(self, team, players):
         if team == 1:
             newteam = 2
@@ -1576,7 +1584,12 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
             if cl:
                 if cl.teamId == team and cl.maxLevel <= self._no_autoassign_level:
                     if self._run_autobalancer:
-                        self._movePlayer(cl, newteam)
+                        try:
+                            self._movePlayer(cl, newteam)
+                        except CommandFailedError as err:
+                            # i.e. the player has just left
+                            self.warning('could not move %s: %s' % (cl.name, err))
+                            continue
                         self.console.say('Moving %s to team %s' % (cl.name, newteam))
                         self.debug('Moving %s to team %s' % (cl.name, newteam))
                         players -= 1

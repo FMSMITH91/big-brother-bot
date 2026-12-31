@@ -24,6 +24,9 @@
 
 import unittest
 
+from socket import timeout
+from unittest.mock import Mock, patch
+
 
 class Test_sanitize_rcon_arg(unittest.TestCase):
 
@@ -37,3 +40,34 @@ class Test_sanitize_rcon_arg(unittest.TestCase):
     def test_quote(self):
         from b3.parsers.source.rcon import quote_rcon_arg
         self.assertEqual('"x\': quit"', quote_rcon_arg('x"; quit'))
+
+
+class Test_health(unittest.TestCase):
+
+    def setUp(self):
+        from b3.parsers.source.rcon import Rcon
+        with patch('b3.parsers.source.rcon.SourceRcon'):
+            self.console = Mock()
+            self.rcon = Rcon(self.console, ('127.0.0.1', 27015), 'pw')
+        self.record = self.console.health.record_rcon
+
+    def test_reply(self):
+        self.rcon.server.rcon.return_value = 'hostname: x'
+        self.assertEqual('hostname: x', self.rcon.write('status'))
+        self.record.assert_called_once_with(reply='hostname: x', error=None)
+
+    def test_empty_reply(self):
+        self.rcon.server.rcon.return_value = ''
+        self.assertIsNone(self.rcon.write('sm_say hi'))
+        self.record.assert_called_once_with(reply='ok', error=None)
+
+    def test_failures(self):
+        from b3.parsers.source.rcon import SourceRconError
+        for error in (timeout('timed out'), SourceRconError('Bad RCON password')):
+            self.record.reset_mock()
+            self.rcon.server.rcon.side_effect = error
+            try:
+                self.rcon.write('status')
+            except SourceRconError:
+                pass
+            self.record.assert_called_once_with(reply=None, error=error)

@@ -31,6 +31,8 @@ __author__ = 'xlr8or'
 import b3
 import b3.events
 import b3.plugin
+import ipaddress
+import re
 import b3.plugins.netblocker.netblock as netblock
 
 class NetblockerPlugin(b3.plugin.Plugin):
@@ -38,6 +40,11 @@ class NetblockerPlugin(b3.plugin.Plugin):
     _adminPlugin = None
     _blocks = []
     _maxLevel = 1
+
+    # address, address-address or address/size: octets have no leading zero (ambiguous: some tools read them as octal)
+    # and only a CIDR netblock may omit the last octets (127.0/8)
+    _re_block = re.compile(r'^(?:{o}(?:\.{o}){{3}}(?:-{o}(?:\.{o}){{3}})?|{o}(?:\.{o}){{0,3}}/[0-9]{{1,2}})$'.format(
+        o=r'(?:0|[1-9][0-9]{0,2})'))
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -65,8 +72,48 @@ class NetblockerPlugin(b3.plugin.Plugin):
         """
         Load plugin configuration
         """
-        self._blocks = self.getSetting('settings', 'netblock', b3.LIST, [])
+        # b3.LIST would split the addresses themselves (on dots, slashes and dashes)
+        self._blocks = self._parse_blocks(self.getSetting('settings', 'netblock', b3.STRING, ''))
+        self.info('%s netblock(s) loaded', len(self._blocks))
         self._maxLevel = self.getSetting('settings', 'maxlevel', b3.LEVEL, self._maxLevel)
+
+    def _parse_blocks(self, setting):
+        """
+        Convert the netblock setting: a comma separated list of IPv4 addresses, IP-IP ranges and CIDR netblocks.
+        An entry which is not exactly one of those is logged and ignored: a typo must not block anybody.
+        :param setting: The setting value
+        :return: A list of (entry, first address, last address), addresses being integers
+        """
+        blocks = []
+        for raw in (setting or '').split(','):
+            entry = '-'.join(part.strip() for part in raw.split('-'))
+            if not entry or entry == '0.0.0.0':
+                continue  # nothing to block
+            try:
+                if not self._re_block.match(entry):
+                    raise netblock.NBError('not an IPv4 address, an IP-IP range or a CIDR netblock')
+                low, high = netblock.convert(entry)
+            except netblock.NBError as e:
+                self.error('ignoring invalid entry %r in settings/netblock: %s', raw.strip(), e)
+                continue
+            if (low, high) == (0, 0xffffffff):
+                self.warning('settings/netblock entry %r blocks every IPv4 address', entry)
+            blocks.append((entry, low, high))
+        return blocks
+
+    @staticmethod
+    def _client_address(ip):
+        """
+        Return the IPv4 address of a client as an integer, None if it has no usable one.
+        """
+        try:
+            address = ipaddress.ip_address(str(ip or '').strip())
+        except ValueError:
+            return None
+        address = getattr(address, 'ipv4_mapped', None) or address
+        if address.version != 4 or not int(address):
+            return None
+        return int(address)
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -85,14 +132,16 @@ class NetblockerPlugin(b3.plugin.Plugin):
         if client.maxLevel > self._maxLevel:
             self.debug('%s is a higher level user, and allowed to connect', client.name)
         else:
-            # transform ip address
-            ip = netblock.convert(client.ip)
-            # cycle through our blocks
-            for block in self._blocks:
-                # convert each block
-                b = netblock.convert(block)
+            if not self._blocks:
+                return
+            ip = self._client_address(client.ip)
+            if ip is None:
+                self.info('cannot check %s: no usable IPv4 address (%r), allowed to connect', client.name, client.ip)
+                return
+            for entry, low, high in self._blocks:
                 # check if clients ip is in the disallowed range
-                if b[0] <= ip[0] <= b[1]:
+                if low <= ip <= high:
                     # client not allowed to connect
-                    self.debug('client refused: %s (%s)', client.ip, client.name)
+                    self.info('client refused: %s (%s) is in %s', client.ip, client.name, entry)
                     client.kick("Netblocker: Client %s refused!" % client.name)
+                    return

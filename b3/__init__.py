@@ -301,14 +301,13 @@ def loadParser(pname):
 
 def term_signal_handler(console):
     """
-    Return the SIGTERM handler: shut B3 down properly and exit with status 0. A TERM signal is a requested stop
+    Return the SIGTERM handler: ask B3 to shut down properly and exit with status 0. A TERM signal is a requested stop
     (systemd, docker, kill): exiting with 222 made service managers report the unit as failed.
+    The handler runs in the main thread, which may hold any lock (RCON, database, log...): it only sets a flag, another
+    thread does the work (see Parser.requestStop).
     """
     def handler(signum, frame):
-        console.bot("TERM signal received: shutting down")
-        console.shutdown()
-        console.stopHealth(0)
-        raise SystemExit(0)
+        console.requestStop()
     return handler
 
 
@@ -373,6 +372,7 @@ def start(mainconfig, options):
     try:
         # necessary if using the functions profiler,
         # because signal.signal cannot be used in threads
+        console.watchStopRequest()
         signal.signal(signal.SIGTERM, term_signal_handler(console))
     except Exception:
         pass
@@ -392,12 +392,24 @@ def start(mainconfig, options):
         print('Goodbye')
         return
     except SystemExit as msg:
+        # parsers which override run() may not have done it (nothing happens when it is done already)
+        console.stopHealth(msg.code if msg.code is None or isinstance(msg.code, int) else 1)
+        if console.stopRequested:
+            raise SystemExit(0)
         print('EXITING: %s' % msg)
         raise
     except Exception as msg:
+        if console.stopRequested:
+            # B3 was starting when it was asked to stop: the database was closed under it
+            console.waitShutdown()
+            console.stopHealth(0)
+            raise SystemExit(0)
+        console.stopHealth(223)
         print('ERROR: %s' % msg)
         traceback.print_exc()
         sys.exit(223)
+    else:
+        console.stopHealth(console.exitcode)
 
 
 from b3.config import XmlConfigParser, CfgConfigParser, MainConfig

@@ -30,6 +30,8 @@ import unittest
 
 from b3.parsers.battleye.protocol import BattleyeServer
 from b3.parsers.battleye.protocol import CommandTimeoutError
+from b3.parsers.battleye.rcon import Rcon
+from unittest.mock import Mock
 
 
 def _be_packet(body):
@@ -43,6 +45,7 @@ class FakeBattleyeUdpServer(object):
     Minimal BattlEye rcon server listening on localhost.
     - 'slow' is answered after 0.6s
     - 'players' is answered with a 2 parts multi-packet response
+    - 'kick' is acknowledged with an empty response
     - other commands are answered with 'resp:<command>' after 0.8s
     """
 
@@ -78,6 +81,8 @@ class FakeBattleyeUdpServer(object):
                 cmd = d[9:].decode()
                 if cmd == 'slow':
                     self.reply_later(0.6, bytes([1, seq]) + b'response-to-slow', a)
+                elif cmd.startswith('kick '):
+                    self.sock.sendto(_be_packet(bytes([1, seq])), a)
                 elif cmd == 'players':
                     self.sock.sendto(_be_packet(bytes([1, seq, 0, 2, 0]) + b'part0-'), a)
                     self.sock.sendto(_be_packet(bytes([1, seq, 0, 2, 1]) + b'part1'), a)
@@ -110,3 +115,22 @@ class Test_BattleyeServer_command_responses(unittest.TestCase):
         rv = self.conn.command('version')
         # THEN the next command gets its own response, not the stale one
         self.assertEqual('resp:version', rv)
+
+    def test_empty_response_is_an_acknowledgement(self):
+        started = time.time()
+        self.assertEqual('', self.conn.command('kick 3 bye'))
+        self.assertLess(time.time() - started, 2)
+
+    def test_rcon_outcome_is_recorded_for_the_health_file(self):
+        console = Mock()
+        rcon = Rcon(console)
+        rcon.set_battleye_server(self.conn)
+        record = console.health.record_rcon
+        rcon.write('kick 3 bye')
+        record.assert_called_once_with(reply='ok')
+        record.reset_mock()
+        rcon.write('say -1 hello')
+        self.assertFalse(record.called)
+        self.conn.command_timeout = 0.2
+        rcon.write('slow')
+        self.assertIsInstance(record.call_args[1]['error'], CommandTimeoutError)

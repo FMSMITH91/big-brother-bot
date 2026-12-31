@@ -84,9 +84,18 @@ def check_config(filename):
 
     problems = list(config.analyze())
 
+    parser_class = None
+    if config.has_option('b3', 'parser'):
+        try:
+            parser_class = b3.loadParser(config.get('b3', 'parser'))
+        except Exception:
+            pass  # already reported by analyze()
+
     # read without a default when B3 starts: missing, B3 stops with a traceback
     for section, option in (('b3', 'bot_prefix'), ('b3', 'logfile'), ('b3', 'log_level'), ('b3', 'time_format'),
                             ('server', 'port')):
+        if (section, option) == ('server', 'port') and parser_class is not None and parser_class.gameName == 'bf3':
+            continue  # optional for this parser, see Parser.__init__
         if not config.has_option(section, option):
             problems.append('missing configuration value %s::%s' % (section, option))
 
@@ -118,18 +127,13 @@ def check_config(filename):
             elif not os.path.isdir(os.path.dirname(full)):
                 problems.append('b3::control_socket folder does not exist: %s' % os.path.dirname(full))
 
-    if config.has_option('b3', 'parser'):
-        try:
-            parser = b3.loadParser(config.get('b3', 'parser'))
-        except Exception:
-            parser = None  # already reported by analyze()
-        if parser is not None:
-            from b3.parsers.q3a.abstractParser import AbstractParser
-            if getattr(parser, 'gameName', None) != 'bf3' and not config.has_option('server', 'public_ip'):
-                problems.append('missing configuration value server::public_ip')
-            if issubclass(parser, AbstractParser) and not config.has_option('server', 'game_log'):
-                problems.append("missing configuration value server::game_log (the %s parser reads the game log)"
-                                % config.get('b3', 'parser'))
+    if parser_class is not None:
+        from b3.parsers.q3a.abstractParser import AbstractParser
+        if parser_class.gameName != 'bf3' and not config.has_option('server', 'public_ip'):
+            problems.append('missing configuration value server::public_ip')
+        if issubclass(parser_class, AbstractParser) and not config.has_option('server', 'game_log'):
+            problems.append("missing configuration value server::game_log (the %s parser reads the game log)"
+                            % config.get('b3', 'parser'))
 
     try:
         external_dir = config.get_external_plugins_dir()

@@ -96,7 +96,8 @@ class Rcon(object):
                 # we close the connection to make sure to have a brand new one 
                 # on the next write
                 self.close()
-            except: pass
+            except Exception:
+                pass
         finally:
             self._lock.release()
 
@@ -108,8 +109,9 @@ class Rcon(object):
         Close the connection with the Frostbite server.
         """
         self.console.info('RCON: disconnecting from Frostbite server')
-        self._frostbiteConnection.close()
-            
+        if self._frostbiteConnection:
+            self._frostbiteConnection.close()
+
 ########################################################################################################################
 # EXAMPLE PROGRAM                                                                                                      #
 ########################################################################################################################
