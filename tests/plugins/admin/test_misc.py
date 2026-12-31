@@ -25,7 +25,7 @@
 import unittest
 
 from unittest.mock import Mock, patch
-from b3.clients import Group
+from b3.clients import Client, Group
 from b3.fake import FakeClient
 from tests.plugins.admin import Admin_TestCase, Admin_functional_test
 
@@ -215,3 +215,38 @@ class Test_iamgod_needs_an_identified_player(Admin_functional_test):
             self.assertIn('BadGuid is not authenticated yet: try again later', self.joe.message_history, command)
         self.assertEqual(0, self.bad.groupBits)
         self.assertEqual(0, self.bad.maskLevel)
+
+
+class Test_unidentified_target(Admin_functional_test):
+
+    def setUp(self):
+        Admin_functional_test.setUp(self)
+        self.init()
+        self.joe.connects(0)
+
+    def test_ban_players_without_guid(self):
+        # a client record with an empty guid was saved for the 1st one: the 2nd one could not be banned
+        for command, method in (('!ban', 'tempban'), ('!permban', 'ban')):
+            for cid in ('1', '2'):
+                player = FakeClient(self.console, name='NoGuid%s' % cid, guid='')
+                player.connects(cid)
+                with patch.object(self.console, method) as ban:
+                    self.joe.says('%s %s cheater' % (command, cid))
+                self.assertEqual(1, ban.call_count, (command, cid))
+                self.assertEqual(0, player.id)
+
+    def test_ban_still_removes_the_groups(self):
+        self.mike.connects('1')
+        self.mike.says('hi')
+        self.joe.says('!permban 1 cheater')
+        self.assertEqual(0, self.console.storage.getClient(Client(id=self.mike.id)).groupBits)
+
+    def test_no_spelling_suggestion_before_authentication(self):
+        player = FakeClient(self.console, name='NoGuid', guid='')
+        player.connects('1')
+        with patch.object(self.p, 'get_cmdSoundingLike', return_value='help') as spell:
+            player.says('!hlep')
+            self.assertEqual(0, spell.call_count)
+            self.assertEqual(['Unrecognized command hlep'], player.message_history)
+            self.joe.says('!hlep')
+            self.assertEqual(1, spell.call_count)

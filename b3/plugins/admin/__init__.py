@@ -662,7 +662,8 @@ class AdminPlugin(b3.plugin.Plugin):
             try:
                 command = self._commands[cmd.lower()]
             except KeyError:
-                spell_check = self.get_cmdSoundingLike(cmd, event.client)
+                # looking for similar names is expensive: not for somebody who may not run any command yet
+                spell_check = event.client.authed and self.get_cmdSoundingLike(cmd, event.client)
                 _msg = self.getMessage('unknown_command', cmd)
                 if spell_check:
                     _msg += '. Did you mean %s%s?' % (event.data[:1], spell_check)
@@ -1586,6 +1587,17 @@ class AdminPlugin(b3.plugin.Plugin):
         return True
 
     @staticmethod
+    def clearGroups(sclient):
+        """
+        Remove a client about to be banned from all his groups.
+        A client B3 did not identify has no database record yet: he has no groups to lose, and saving him would create
+        a record with an empty guid (the 2nd one breaks the unique key, and the ban would never be issued).
+        """
+        if sclient.id:
+            sclient.groupBits = 0
+            sclient.save()
+
+    @staticmethod
     def canChangeGroupsOf(sclient, client):
         """
         Return True if client may change the groups of sclient: the client must outrank the target (superadmins
@@ -1970,8 +1982,7 @@ class AdminPlugin(b3.plugin.Plugin):
                 else:
                     self.console.say(self.getMessage('ban_denied', client.exactName, sclient.exactName))
             else:
-                sclient.groupBits = 0
-                sclient.save()
+                self.clearGroups(sclient)
                 sclient.ban(reason, keyword, client)
 
         elif re.match('^[0-9]+$', cid):
@@ -2004,8 +2015,7 @@ class AdminPlugin(b3.plugin.Plugin):
                 else:
                     self.console.say(self.getMessage('ban_denied', client.exactName, sclient.exactName))
             else:
-                sclient.groupBits = 0
-                sclient.save()
+                self.clearGroups(sclient)
                 duration = self.config.getDuration('settings', 'ban_duration')
                 sclient.tempban(reason, keyword, duration, client)
 
