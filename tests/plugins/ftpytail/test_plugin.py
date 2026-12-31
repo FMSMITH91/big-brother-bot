@@ -26,6 +26,7 @@ import ftplib
 import os
 
 from unittest.mock import Mock, call, patch
+from b3.config import CfgConfigParser
 from tests import B3TestCase
 from b3.plugins.ftpytail import FtpytailPlugin
 
@@ -109,3 +110,106 @@ class Test_reconnect(B3TestCase):
         self.assertEqual(3, len(calls))
         self.assertEqual(0, self.p._nbConsecutiveConnFailure)
         ftp.close.assert_called()
+
+
+class Test_lines_logged_while_disconnected(Test_reconnect):
+
+    def test_they_are_parsed(self):
+        # GIVEN B3 reading the local log of a remote log whose connection gets lost
+        open(self.p.lgame_log, 'wb').close()
+        self.console.input = open(self.p.lgame_log, 'rb')
+        self.addCleanup(self.console.input.close)
+        self.console._paused = False
+        self.addCleanup(setattr, self.console, '_paused', False)
+        remote = {'log': b'old\n'}
+        steps = [b'one\n', None, b'during\n', b'after\n']
+        parsed = []
+
+        def size(_):
+            return len(remote['log'])
+
+        def retrbinary(_, callback, rest=None):
+            callback(remote['log'][rest:])
+
+        def main_loop(_):
+            # what Parser.run() does between two passes of the tail thread
+            if not self.console._paused:
+                parsed.extend(self.console.read())
+            if not steps:
+                self.console.working = False
+                return
+            step = steps.pop(0)
+            if step is None:
+                ftp.size.side_effect = EOFError()
+            else:
+                remote['log'] += step
+                ftp.size.side_effect = size
+
+        ftp = Mock()
+        ftp.size.side_effect = size
+        ftp.retrbinary.side_effect = retrbinary
+        self.p.ftpconnect = lambda: ftp
+        # WHEN
+        with patch('b3.plugins.ftpytail.time.sleep', side_effect=main_loop):
+            self.p.update()
+        # THEN
+        self.assertEqual(['one', 'during', 'after'], [x.strip() for x in parsed if x.strip()][1:])
+
+
+class Test_windows_cache_fix(Test_reconnect):
+
+    def load(self, plugin_conf, server_conf=''):
+        conf = None
+        if plugin_conf is not None:
+            conf = CfgConfigParser()
+            conf.loadFromString('[settings]\n' + plugin_conf)
+        self.console.config.loadFromString('[server]\n' + server_conf)
+        self.p.config = conf
+        self.p.onLoadConfig()
+        return self.p._use_windows_cache_fix, self.p._cache_refresh_delay
+
+    def test_plugin_config(self):
+        self.assertEqual((True, 3), self.load('use_windows_cache_fix: True\ncache_refresh_delay: 3\n'))
+
+    def test_main_config(self):
+        server = 'use_windows_cache_fix: yes\ncache_refresh_delay: 4\n'
+        self.assertEqual((True, 4), self.load(None, server))
+        self.assertEqual((True, 4), self.load('timeout: 30\n', server))
+
+    def test_plugin_config_wins(self):
+        self.assertEqual((False, 4), self.load('use_windows_cache_fix: no\n',
+                                               'use_windows_cache_fix: yes\ncache_refresh_delay: 4\n'))
+
+    def test_default(self):
+        self.assertEqual((False, 1), self.load(''))
+        self.assertEqual((True, 1), self.load('use_windows_cache_fix: yes\ncache_refresh_delay: -1\n'))
+
+    def test_rotation_with_a_server_refusing_the_offset(self):
+        # GIVEN a server answering 554 to a restart offset beyond the end of the (rotated) file
+        self.p._use_windows_cache_fix = True
+        self.p._remoteFileOffset = 100
+        remote = b'new\n'
+
+        def retrbinary(_, callback, blocksize=8192, rest=None):
+            if rest > len(remote):
+                raise ftplib.error_perm('554 Invalid REST parameter')
+            callback(remote[rest:])
+            self.console.working = False
+
+        ftp = Mock()
+        ftp.size.return_value = len(remote)
+        ftp.retrbinary.side_effect = retrbinary
+        connections = []
+
+        def ftpconnect():
+            connections.append(1)
+            if len(connections) > 3:
+                self.console.working = False
+            return ftp
+
+        self.p.ftpconnect = ftpconnect
+        with patch('b3.plugins.ftpytail.time.sleep'):
+            self.p.update()
+        self.assertEqual(1, len(connections))
+        with open(self.p.lgame_log, 'rb') as f:
+            self.assertTrue(f.read().endswith(remote))

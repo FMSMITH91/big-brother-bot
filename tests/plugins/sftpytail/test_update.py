@@ -113,6 +113,19 @@ class Test_update(Test_Sftpytail_plugin):
         with open(self.p.lgame_log, 'rb') as f:
             self.assertTrue(f.read().endswith(b'x' * 70))
 
+    def test_lines_logged_while_disconnected_are_parsed(self):
+        # GIVEN B3 reading the local log
+        open(self.p.lgame_log, 'wb').close()
+        self.console.input = open(self.p.lgame_log, 'rb')
+        self.addCleanup(self.console.input.close)
+        self.addCleanup(setattr, self.console, '_paused', False)
+        self.console._paused = False
+        # WHEN 20 bytes are logged while the connection is lost
+        self.run_update([100, ConnectionResetError(104, 'Connection reset by peer'), 120])
+        # THEN B3 reads them
+        self.assertFalse(self.console._paused)
+        self.assertEqual(b'x' * 20, self.console.input.read())
+
 
 class Test_host_key_verification(Test_Sftpytail_plugin):
 

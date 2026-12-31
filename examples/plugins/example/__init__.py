@@ -172,7 +172,7 @@ class ExamplePlugin(b3.plugin.Plugin):
         try:
             # This loads the settings::use_saybig value from the configuration file and store it locally
             # so we can access it later without having to query the configuration file.
-            self.use_saybig = self.config.getboolean('settings', 'saybig')
+            self.use_saybig = self.config.getboolean('settings', 'use_saybig')
             self.debug('loaded settings::use_saybig : %s' % self.use_saybig)
         except b3.config.NoOptionError:
             # This exception is raised whenever the configuration option is missing.
@@ -249,7 +249,8 @@ class ExamplePlugin(b3.plugin.Plugin):
         Will give 1 cookie to every connected client every self.refill_interval seconds.
         """
         for client in self.console.clients.getList():
-            client_cookies = client.var(self, 'cookies').value + 1
+            # the default is used for the clients who were already connected when the plugin started
+            client_cookies = client.var(self, 'cookies', 0).value + 1
             client.setvar(self, 'cookies', client_cookies)
             client.message('B3 gifted you 1 cookie: you now have %s cookies' % client_cookies)
 
@@ -341,13 +342,22 @@ class ExamplePlugin(b3.plugin.Plugin):
                         # Default to 1 in case of wrong user input or missing value
                         cookies_to_move = 1
 
-                    client_cookies = client.var(self, 'cookies').value
+                    if cookies_to_move < 1:
+                        # A negative amount would take cookies from the target instead
+                        client.message('You have to give at least 1 cookie')
+                        return
+
+                    if target == client:
+                        client.message('You cannot give cookies to yourself')
+                        return
+
+                    client_cookies = client.var(self, 'cookies', 0).value
                     if cookies_to_move > client_cookies:
                         # If the user has not enough cookies, inform him
                         client.message('You do not have %s cookies: you have %s cookies left' % (cookies_to_move, client_cookies))
                     else:
                         # The user has the amount of cookies he wants to give, so transfer them.
-                        target_cookies = client.var(self, 'cookies').value
+                        target_cookies = target.var(self, 'cookies', 0).value
                         target_cookies += cookies_to_move
                         client_cookies -= cookies_to_move
                         target.setvar(self, 'cookies', target_cookies)

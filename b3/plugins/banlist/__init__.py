@@ -223,7 +223,8 @@ class BanlistPlugin(b3.plugin.Plugin):
                                                                                client.guid, whitelist.name))
                 msg = whitelist.getMessage(client)
                 if msg and msg!="":
-                    self.console.write(msg)
+                    # never write() it: the message contains the player name, it would be run as a rcon command
+                    self.console.say(msg)
                 return
 
         for banlist in self._banlists:
@@ -235,7 +236,7 @@ class BanlistPlugin(b3.plugin.Plugin):
                                                                                          client.ip, client.guid, banlist.name))
                     msg = banlist.getMessage(client)
                     if msg and msg!="":
-                        self.console.write(msg)
+                        self.console.say(msg)
                     return
                 else:
                     client.notice("%s, ip:%s, guid:%s found in banlist [%s] but is immune "
@@ -392,9 +393,14 @@ class Banlist(object):
             if fileage > 3600:
                 self.plugin.debug("[%s] file is older than an hour" % self.name)
                 if self.plugin._auto_update:
-                    result = self.updateFromUrl()
+                    try:
+                        result = self.updateFromUrl()
+                    except Exception as e:
+                        result = '%s: %s' % (e.__class__.__name__, e)
                     if result is not True:
-                        raise BanlistException("failed to create '%s' from %s. (%s)" % (self.file, self.url, result))
+                        # an old list still protects the server: keep it, the hourly crontab will try again
+                        self.plugin.warning("[%s] failed to update '%s' from %s (%s): using the existing file",
+                                            self.name, self.file, self.url, result)
                 else:
                     self.plugin.warning("%s [%s] file is older than an hour, consider updating" % (self.__class__.__name__, self.name))
 
@@ -477,6 +483,10 @@ class Banlist(object):
         except urllib.error.HTTPError as err:
             if err.code == 304:
                 self.plugin.info("remote banlist unchanged since last update")
+                try:
+                    os.utime(self.file)  # up to date: do not consider the file as old
+                except OSError as e:
+                    self.plugin.debug("cannot change the modification time of '%s': %s", self.file, e)
                 return True
             else:
                 self.remote_etag = self.remote_lastmodified = None
