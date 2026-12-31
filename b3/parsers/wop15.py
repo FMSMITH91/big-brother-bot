@@ -574,7 +574,7 @@ class Wop15Parser(AbstractParser):
             self.debug('Client %s probably disconnected but its character is still hanging in game...' % cid)
             return None
 
-        return "%s " % cid + ''.join("\\%s\\%s" % (k, v) for k, v in self.parseDumpuser(data).items())
+        return self.serverUserinfo(cid, self.parseDumpuser(data), self.slotRows(str(cid)).get(str(cid)))
 
     def getByCidOrJoinPlayer(self, cid):
         if int(cid) > 63:

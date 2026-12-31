@@ -87,6 +87,7 @@ class Q3Parser(AbstractParser):
 
     gameName = 'q3a'
     _verifySlots = True
+    _namedByServer = None  # the slot whose client was made from rcon before the log named him
     PunkBuster = None
 
     _empty_name_default = 'EmptyNameDefault'
@@ -285,6 +286,10 @@ class Q3Parser(AbstractParser):
         # add the world client
         self.clients.newClient('1022', guid='WORLD', name='World', hide=True, pbid='WORLD')
 
+        # force g_logsync
+        self.debug('Forcing server cvar g_logsync to %s' % self._logSync)
+        self.setCvar('g_logsync', self._logSync)
+
         # get map from the status rcon command
         mapname = self.getMap()
         if mapname:
@@ -400,8 +405,10 @@ class Q3Parser(AbstractParser):
         self.debug('OnClientConnect: %s, %s' % (cid, client))
         if not client:
             # query the server for the userinfo so we can create the client right away
+            self._slotNames.pop(cid, None)  # the name in the log before was somebody else's
             self.OnClientuserinfochanged(action, self.queryClientUserInfoByCid(cid), match)
             client = self.clients.getByCID(cid)
+            self._namedByServer = cid if client else None
         return self.getEvent('EVT_CLIENT_JOIN', client=client)
 
     def OnClientuserinfochanged(self, action, data, match=None):
@@ -415,7 +422,15 @@ class Q3Parser(AbstractParser):
         self.verbose('Parsed user info: %s' % bclient)
         if bclient:
             cid = bclient['cid']
-            
+
+            if action and cid == self._namedByServer:
+                # the client was made at the ClientConnect line, and now the log has the name too
+                self._namedByServer = None
+                client = self.clients.getByCID(cid)
+                if client and not self.fitsLog(cid, client.exactName):
+                    self.info('Slot %s: the server spoke of a later player: disconnecting %s', cid, client.name)
+                    client.disconnect()
+
             if cid in self._connectingSlots:
                 self.debug('Client on slot %s is already being connected' % cid)
                 return
@@ -437,7 +452,7 @@ class Q3Parser(AbstractParser):
                     if 'guid' in bclient:
                         guid = bclient['guid']
                     else:
-                        if 'skill' in bclient:
+                        if 'skill' in bclient and self.isBot(cid):
                             guid = 'BOT' + str(cid)
                             self.verbose('BOT connected!')
                             self.clients.newClient(cid, name=bclient['name'], ip='0.0.0.0', state=b3.STATE_ALIVE,
@@ -454,6 +469,9 @@ class Q3Parser(AbstractParser):
                         if 'ip' in infoclient:
                             bclient['ip'] = infoclient['ip']
                             # Quake 3 does not log the guid: without it the player would stay unauthenticated
+                            guid = guid or infoclient.get('guid')
+                        elif infoclient:
+                            bclient['ip'] = ''  # not an IPv4 address: B3 has no place for others
                             guid = guid or infoclient.get('guid')
                         else:
                             self.warning('Failed to get client ip')
@@ -833,7 +851,7 @@ class Q3Parser(AbstractParser):
 
         players = {}
         for line in data.split('\n'):
-            m = re.match(self._regPlayer, line.strip())
+            m = re.match(self.statusRegex(data), line.strip())
             if m:
                 if not m.group('ping').isdigit():
                     # CNCT (connecting) or ZMBI (left): no ping yet

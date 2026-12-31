@@ -312,24 +312,30 @@ class Smg11Parser(AbstractParser):
                     if 'team' not in bclient:
                         bclient['team'] = self.getTeam(bclient['team'])
 
-                    if 'guid' in bclient:
-                        guid = bclient['guid']
-                    else:
-                        if 'skill' in bclient:
+                    guid = bclient.get('guid')
+                    if not guid:
+                        bot = self.isBot(cid)
+                        if bot:
                             guid = 'BOT' + str(cid)
                             self.verbose('Bot connected!')
                             self.clients.newClient(cid, name=bclient['name'], ip='0.0.0.0', state=b3.STATE_ALIVE,
                                                    guid=guid, data={'guid': guid}, bot=True, money=20)
-                        else:
-                            self.warning('Cannot connect player because he has no guid and is not a bot either')
-
-                        return None
+                            return None
+                        userinfo = self.queryClientUserInfoByCid(cid)
+                        infoclient = self.parseUserInfo(userinfo) if userinfo else {}
+                        if bot is None or not infoclient:
+                            self.debug('Slot %s: the server does not say who is there yet', cid)
+                            return None
+                        bclient['ip'] = infoclient.get('ip', '')
+                        guid = infoclient.get('guid')
+                        if not guid:
+                            self.warning('The player on slot %s has no valid guid: he is a guest', cid)
                 
                     if 'ip' not in bclient:
                         userinfo = self.queryClientUserInfoByCid(cid)
                         infoclient = self.parseUserInfo(userinfo) if userinfo else {}
-                        if 'ip' in infoclient:
-                            bclient['ip'] = infoclient['ip']
+                        if infoclient:
+                            bclient['ip'] = infoclient.get('ip', '')
                         else:
                             self.warning('Failed to get client ip')
                 
@@ -589,7 +595,7 @@ class Smg11Parser(AbstractParser):
             self.debug("Dumpuser %s returned : %s" % (cid, data))
             return None
 
-        return "%s " % cid + ''.join("\\%s\\%s" % (k, v) for k, v in self.parseDumpuser(data).items())
+        return self.serverUserinfo(cid, self.parseDumpuser(data), self.slotRows(str(cid)).get(str(cid)))
 
     ####################################################################################################################
     #                                                                                                                  #

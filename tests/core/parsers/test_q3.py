@@ -198,8 +198,18 @@ class Test_dumpuser(Q3TestCase):
                                   dumpuser_reply(dict(self.COURGETTE, name='Courgette2')))
         self.assertIsNone(self.console.queryClientUserInfoByCid('0'))
 
-    def test_reply_from_another_ip_is_ignored(self):
+    def test_reply_from_another_ip(self):
+        # Quake 3 1.32 keeps an ip the player wrote into his userinfo himself: the one of status counts
+        for ip in ('10.9.9.9:27960', 'x', '10.9.9.9'):
+            self.use(players=(dict(self.COURGETTE, ip=ip),))
+            info = self.console.parseUserInfo(self.console.queryClientUserInfoByCid('0'))
+            self.assertEqual(self.COURGETTE['ip'], info['ip'], ip)
+
+    def test_reply_from_another_ip_after_the_name_moved(self):
         self.use(players=(dict(self.COURGETTE, ip='10.9.9.9:27960'),))
+        write, moved = self.console.write, STATUS_Q3.replace('Newbie^7   ', 'Courgette^7')
+        answers = iter((STATUS_Q3, moved))
+        self.console.write = Mock(side_effect=lambda cmd, *a, **k: next(answers) if cmd == 'status' else write(cmd))
         self.assertIsNone(self.console.queryClientUserInfoByCid('0'))
 
     def test_unsafe_name_is_never_sent(self):

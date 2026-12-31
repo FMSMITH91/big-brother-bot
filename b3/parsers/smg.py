@@ -300,16 +300,7 @@ class SmgParser(AbstractParser):
                 if not 'name' in bclient:
                     bclient['name'] = self._empty_name_default
 
-                if 'guid' in bclient:
-                    guid = bclient['guid']
-                else:
-                    guid = 'BOT' + str(cid)
-                    self.verbose('bot connected!')
-                    self.clients.newClient(cid, name=bclient['name'], ip='0.0.0.0',
-                                           state=b3.STATE_ALIVE, guid=guid, bot=True,
-                                           data={'guid': guid})
-                    return None
-
+                guid = bclient.get('guid')
                 self._counter[cid] = 1
                 self._joiningGuids[cid] = guid
                 t = threading.Timer(2, self.newPlayer, (cid, guid, bclient['name']))
@@ -542,7 +533,15 @@ class SmgParser(AbstractParser):
             return None
 
         self.debug('newPlayer: %s, %s, %s' % (cid, guid, name))
-        sp = self.connectClient(cid)
+        bot = bool(not guid and self.isBot(cid))
+        sp = {'ip': '0.0.0.0'} if bot else self.connectClient(cid)
+        if self._joiningGuids.get(cid) != guid or self._counter.get(cid) in (None, 'Disconnected'):
+            self.debug('%s left while the server was asked about him', name)
+            if self._counter.get(cid) == 'Disconnected':
+                self._counter.pop(cid)
+            return None
+        if sp and self.slotChanged(cid, current=True):
+            sp = None  # it is about somebody who came later
 
         if sp:
             ip = sp['ip']
@@ -561,7 +560,10 @@ class SmgParser(AbstractParser):
             t.start()
             return None
             
-        self.clients.newClient(cid, name=name, ip=ip, state=b3.STATE_ALIVE, guid=guid, bot=False, data={'guid': guid})
+        if bot:
+            guid = 'BOT' + str(cid)
+            self.verbose('bot connected!')
+        self.clients.newClient(cid, name=name, ip=ip, state=b3.STATE_ALIVE, guid=guid, bot=bot, data={'guid': guid})
 
 # ---- Documentation ---------------------------------------------------------------------------------------------------
 # //infos clienuserinfochanged

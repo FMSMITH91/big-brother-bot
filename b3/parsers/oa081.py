@@ -230,6 +230,10 @@ class Oa081Parser(AbstractParser):
         # add the world client
         self.clients.newClient('1022', guid='WORLD', name='World', hide=True, pbid='WORLD')
 
+        # force g_logsync
+        self.debug('Forcing server cvar g_logsync to %s' % self._logSync)
+        self.setCvar('g_logsync', self._logSync)
+
         # get map from the status rcon command
         mapname = self.getMap()
         if mapname:
@@ -375,27 +379,30 @@ class Oa081Parser(AbstractParser):
                     if not 'name' in bclient:
                         bclient['name'] = self._empty_name_default
 
-                    if 'guid' in bclient:
-                        guid = bclient['guid']
-                    else:
-                        if 'skill' in bclient:
+                    guid = bclient.get('guid')
+                    if not guid:
+                        bot = self.isBot(cid)
+                        if bot:
                             guid = 'BOT' + str(cid)
                             self.verbose('BOT connected!')
                             self.clients.newClient(cid, name=bclient['name'], ip='0.0.0.0', state=b3.STATE_ALIVE,
                                                    guid=guid, data={'guid': guid}, team=bclient['team'], bot=True, money=20)
-                        elif action is not None:
+                            return None
+                        if action is not None:
                             # only retry once: the retry is made with action=None
                             self.info('We are missing the guid but this is not a bot either, dumpuser')
                             requery = True
-                        else:
-                            self.warning('Cannot connect player because he has no guid and is not a bot either')
-                        return None
+                            return None
+                        if bot is None:
+                            self.debug('Slot %s: the server does not say who is there yet', cid)
+                            return None
+                        self.warning('The player on slot %s has no valid guid: he is a guest', cid)
 
                     if not 'ip' in bclient:
                         userinfo = self.queryClientUserInfoByCid(cid)
                         infoclient = self.parseUserInfo(userinfo) if userinfo else {}
-                        if 'ip' in infoclient:
-                            bclient['ip'] = infoclient['ip']
+                        if infoclient:
+                            bclient['ip'] = infoclient.get('ip', '')
                         else:
                             self.warning('Failed to get client ip')
 
@@ -684,7 +691,7 @@ class Oa081Parser(AbstractParser):
             self.debug("dumpuser %s returned : %s" % (cid, data))
             return None
 
-        return "%s " % cid + ''.join("\\%s\\%s" % (k, v) for k, v in self.parseDumpuser(data).items())
+        return self.serverUserinfo(cid, self.parseDumpuser(data), self.slotRows(str(cid)).get(str(cid)))
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -815,10 +822,10 @@ class Oa081Parser(AbstractParser):
 
         players = {}
         for line in data.split('\n'):
-            m = re.match(self._regPlayer, line.strip())
+            m = re.match(self.statusRegex(data), line.strip())
             if m:
-                if m.group('ping') == 'ZMBI':
-                    # ignore them, let them not bother us with errors
+                if not m.group('ping').isdigit():
+                    # connecting or gone: no ping yet
                     pass
                 else:
                     players[str(m.group('slot'))] = int(m.group('ping'))
