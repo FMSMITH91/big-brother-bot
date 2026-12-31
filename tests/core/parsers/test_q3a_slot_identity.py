@@ -6,7 +6,7 @@ the server (dumpuser). A normal map change logs ClientConnect for everybody too 
 """
 from unittest.mock import patch
 
-from tests.core.parsers.q3_engine_helpers import fake_rcon
+from tests.core.parsers.q3_engine_helpers import dumpuser_reply, fake_rcon
 from tests.core.parsers.test_q3a_chat_identity import Q3FamilyTestCase
 
 BOSS = 'B' * 32
@@ -22,12 +22,15 @@ class Server(object):
     def __init__(self):
         self.players = {}
         self.down = False
+        self.ioq3 = False  # dumpuser takes a slot number too
         self.sent = []
 
     def __call__(self, cmd, *args, **kwargs):
         if self.down:
             self.sent.append(cmd)
             return ''
+        if self.ioq3 and cmd.startswith('dumpuser ') and cmd.split(' ')[1] in self.players:
+            return dumpuser_reply(self.players[cmd.split(' ')[1]])
         rows = ''.join('%3s     0   48 %s^7            0 %s       1773 25000\n' % (cid, p['name'], p['ip'])
                        for cid, p in sorted(self.players.items()))
         return fake_rcon(HEADER + rows, list(self.players.values()), sent=self.sent)(cmd)
@@ -52,12 +55,15 @@ class Test_slot_identity(Q3FamilyTestCase):
         elif name == 'wop':
             line = 'ClientConnect: %s %s %s' % (cid, p['cl_guid'], p['ip'])
         parser.parseLine('0:01 ' + line)
-        parser.parseLine('0:01 ClientUserinfoChanged: %s n\\%s\\t\\1' % (cid, p['name']))
+        parser.parseLine('0:01 ClientUserinfoChanged: %s n\\%s\\t\\1' % (cid, p['name']) +
+                         {'oa081': '\\id\\', 'smg11': '\\guid\\'}[name] + p['cl_guid'] if name in ('oa081', 'smg11') else
+                         '0:01 ClientUserinfoChanged: %s n\\%s\\t\\1' % (cid, p['name']))
         if name == 'etpro':
             parser.parseLine('0:01 Userinfo: \\name\\%s\\ip\\%s\\cl_guid\\%s' % (p['name'], p['ip'], p['cl_guid']))
 
     def boss(self, name):
         self.server = Server()
+        self.server.ioq3 = name in ('oa081', 'smg11')
         parser = self.make(name, self.server)
         self.server.add('0', 'Boss', BOSS, '192.0.2.1:27960')
         self.connect(parser, name, '0')
@@ -68,7 +74,7 @@ class Test_slot_identity(Q3FamilyTestCase):
         return parser, boss
 
     def test_new_player_after_a_server_restart(self):
-        for name in ('q3', 'et', 'etpro', 'sof2', 'wop'):
+        for name in ('q3', 'oa081', 'et', 'etpro', 'smg11', 'sof2', 'wop'):
             for new_name in ('Evil', 'Boss'):
                 parser, boss = self.boss(name)
                 self.server.players = {}
@@ -81,7 +87,7 @@ class Test_slot_identity(Q3FamilyTestCase):
                 self.assertEqual('192.0.2.66', client.ip, name)
 
     def test_map_change_keeps_the_client(self):
-        for name in ('q3', 'et', 'etpro', 'sof2', 'wop'):
+        for name in ('q3', 'oa081', 'et', 'etpro', 'smg11', 'sof2', 'wop'):
             parser, boss = self.boss(name)
             for _ in range(2):
                 self.connect(parser, name, '0')

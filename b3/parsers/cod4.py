@@ -194,7 +194,7 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
             if client.pbid:
                 result = self.PunkBuster.unBanGUID(client)
 
-                if result:                    
+                if result and admin:
                     admin.message('^3Unbanned^7: %s^7: %s' % (client.exactName, result))
 
                 if admin:
@@ -296,51 +296,55 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
 def patch_b3_clients():
 
     def cod4ClientAuthMethod(self):
-        if not self.authed and self.guid and not self.authorizing:
-            self.authorizing = True
-            name = self.name
-            ip = self.ip
-            pbid = self.pbid
-            try:
-                inStorage = self.console.storage.getClient(self)
-            except KeyError as msg:
-                self.console.debug('User not found %s: %s', self.guid, msg)
-                inStorage = False
-            except Exception as e:
-                self.console.error('Auth self.console.storage.getClient(client) - %s' % self, exc_info=e)
-                self.authorizing = False
+        if self.authed or not self.guid or self.authorizing:
+            return False
+        self.authorizing = True
+        try:
+            return cod4Authorize(self)
+        finally:
+            # a database error must not leave the client unable to authenticate for the rest of the session
+            self.authorizing = False
+
+    def cod4Authorize(self):
+        name = self.name
+        ip = self.ip
+        pbid = self.pbid
+        try:
+            inStorage = self.console.storage.getClient(self)
+        except KeyError as msg:
+            self.console.debug('User not found %s: %s', self.guid, msg)
+            inStorage = False
+        except Exception as e:
+            # not "unknown player": he must not get a new record because the database did not answer
+            self.console.error('Auth self.console.storage.getClient(client) - %s' % self, exc_info=e)
+            return False
+
+        #lastVisit = None
+        if inStorage:
+            self.console.bot('Client found in storage %s: welcome back %s', str(self.id), self.name)
+            self.lastVisit = self.timeEdit
+            if self.pbid == '':
+                self.pbid = pbid
+        else:
+            self.console.bot('Client not found in the storage %s: create new', str(self.guid))
+
+        self.connections = int(self.connections) + 1
+        self.name = name
+        self.ip = ip
+        self.save()
+        self.authed = True
+
+        self.console.debug('Client authorized: [%s] %s - %s', self.cid, self.name, self.guid)
+
+        # check for bans
+        if self.numBans > 0:
+            ban = self.lastBan
+            if ban:
+                self.reBan(ban)
                 return False
 
-            #lastVisit = None
-            if inStorage:
-                self.console.bot('Client found in storage %s: welcome back %s', str(self.id), self.name)
-                self.lastVisit = self.timeEdit
-                if self.pbid == '':
-                    self.pbid = pbid
-            else:
-                self.console.bot('Client not found in the storage %s: create new', str(self.guid))
-
-            self.connections = int(self.connections) + 1
-            self.name = name
-            self.ip = ip
-            self.save()
-            self.authed = True
-
-            self.console.debug('Client authorized: [%s] %s - %s', self.cid, self.name, self.guid)
-
-            # check for bans
-            if self.numBans > 0:
-                ban = self.lastBan
-                if ban:
-                    self.reBan(ban)
-                    self.authorizing = False
-                    return False
-
-            self.refreshLevel()
-            self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
-            self.authorizing = False
-            return self.authed
-        else:
-            return False
+        self.refreshLevel()
+        self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
+        return self.authed
 
     b3.clients.Client.auth = cod4ClientAuthMethod

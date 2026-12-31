@@ -49,6 +49,8 @@ class CodParser(AbstractParser):
     # chat lines (commands) said by players who were still being authenticated: replayed once they are
     _pending_says = None
     _max_pending_says = 5
+    # {cid: guid} of the player each slot is being authenticated for: a timer started for another one is obsolete
+    _joining = None
 
     _line_length = 65
     _line_color_prefix = ''
@@ -347,6 +349,8 @@ class CodParser(AbstractParser):
 
     def OnQ(self, action, data, match=None):
         client = self.getClient(match)
+        # what he said must never be replayed for the next player on the slot
+        self._drop_pending_says(match.group('cid'))
         if client:
             client.disconnect()
         else:
@@ -355,7 +359,6 @@ class CodParser(AbstractParser):
                 # Flag it to remove from the queue
                 cid = match.group('cid')
                 self._counter[cid] = 'Disconnected'
-                self._drop_pending_says(cid)
                 self.debug('Slot %s has disconnected or was forwarded to our http download location: '
                            'removing from authentication queue...' % cid)
         return None
@@ -396,11 +399,11 @@ class CodParser(AbstractParser):
             # join-event for mapcount reasons and so forth
             return self.getEvent('EVT_CLIENT_JOIN', client=client)
         else:
-            if self._counter.get(cid) and self._counter.get(cid) != 'Disconnected':
+            if self._counter.get(cid) and self._counter.get(cid) != 'Disconnected' and self._isJoining(cid, codguid):
                 self.verbose('cid: %s already in authentication queue: aborting join' % cid)
                 return None
 
-            self._counter[cid] = 1
+            self._startJoining(cid, codguid)
             t = Timer(2, self.newPlayer, (cid, codguid, name))
             t.daemon = True  # a pending timer must never keep B3 alive at shutdown
             t.start()
@@ -573,6 +576,23 @@ class CodParser(AbstractParser):
         """
         return bool(codguid) and len(codguid) >= self._guidLength
 
+    def _startJoining(self, cid, codguid):
+        """
+        Start the authentication of a player on this slot; the one of a former player there is given up.
+        """
+        if self._joining is None:
+            self._joining = {}
+        if not self._isJoining(cid, codguid):
+            self._drop_pending_says(cid)
+        self._joining[cid] = codguid
+        self._counter[cid] = 1
+
+    def _isJoining(self, cid, codguid):
+        """
+        Whether the slot is being authenticated for the player with this guid (or for no known player).
+        """
+        return cid not in (self._joining or {}) or self._joining[cid] == codguid
+
     def newPlayer(self, cid, codguid, name):
         """
         Build a new client using data in the authentication queue.
@@ -585,6 +605,9 @@ class CodParser(AbstractParser):
             return None
         if not self._counter.get(cid):
             self.verbose('newPlayer thread no longer needed: key no longer available')
+            return None
+        if not self._isJoining(cid, codguid):
+            self.debug('Slot %s has another player now: %s is not authenticated there', cid, name)
             return None
         if self._counter.get(cid) == 'Disconnected':
             self.debug('%s disconnected: removing from authentication queue' % name)
@@ -623,6 +646,7 @@ class CodParser(AbstractParser):
                 self.warning('Missing or wrong CodGuid and PunkBuster is disabled: cannot authenticate!')
                 if self._counter.get(cid):
                     self._counter.pop(cid)
+                self._drop_pending_says(cid)
                 return None
             else:
                 guid = codguid
@@ -703,7 +727,7 @@ class CodParser(AbstractParser):
             if not self.isValidGuid(codguid):
                 codguid = None
             self.debug('%s was already connected: authenticating...', p.get('name'))
-            self._counter[cid] = 1
+            self._startJoining(cid, codguid)
             self.newPlayer(cid, codguid, p.get('name'))
 
     ####################################################################################################################
@@ -724,7 +748,7 @@ class CodParser(AbstractParser):
             if client.pbid:
                 result = self.PunkBuster.unBanGUID(client)
 
-                if result:
+                if result and admin:
                     admin.message('^3Unbanned^7: %s^7: %s' % (client.exactName, result))
 
                 if admin:

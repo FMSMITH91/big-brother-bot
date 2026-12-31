@@ -841,7 +841,7 @@ class AbstractParser(b3.parser.Parser):
             if client.pbid:
                 result = self.PunkBuster.unBanGUID(client)
 
-                if result:                    
+                if result and admin:
                     admin.message('^3Unbanned^7: %s^7: %s' % (client.exactName, result))
                 
                 if admin:

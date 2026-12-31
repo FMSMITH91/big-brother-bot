@@ -280,6 +280,13 @@ class SmgParser(AbstractParser):
         client = self.clients.getByCID(data)
         return self.getEvent('EVT_CLIENT_JOIN', client=client)
 
+    @property
+    def _joiningGuids(self):
+        """
+        {cid: guid} of the player each slot is being authenticated for: a timer started for another one is obsolete.
+        """
+        return self.__dict__.setdefault('_joining_guids', {})
+
     def OnClientuserinfo(self, action, data, match=None):
         bclient = self.parseUserInfo(data)
         self.verbose('Parsed user info: %s' % bclient)
@@ -305,6 +312,7 @@ class SmgParser(AbstractParser):
                     return None
 
                 self._counter[cid] = 1
+                self._joiningGuids[cid] = guid
                 t = threading.Timer(2, self.newPlayer, (cid, guid, bclient['name']))
                 t.daemon = True  # a pending timer must never keep B3 alive at shutdown
                 t.start()
@@ -363,6 +371,8 @@ class SmgParser(AbstractParser):
         client = self.clients.getByCID(data)
         if client:
             client.disconnect()
+        elif data in self._counter:
+            self._counter[data] = 'Disconnected'
         return None
 
     def OnInitgame(self, action, data, match=None):
@@ -563,6 +573,9 @@ class SmgParser(AbstractParser):
             return None
         if not self._counter.get(cid):
             self.verbose('newPlayer thread no longer needed: key no longer available')
+            return None
+        if self._joiningGuids.get(cid) != guid:
+            self.debug('Slot %s has another player now: %s is not authenticated there', cid, name)
             return None
         if self._counter.get(cid) == 'Disconnected':
             self.debug('%s disconnected: removing from authentication queue' % name)

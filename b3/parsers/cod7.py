@@ -330,11 +330,11 @@ class Cod7Parser(b3.parsers.cod5.Cod5Parser):
             # Join-event for mapcount reasons and so forth
             return self.getEvent('EVT_CLIENT_JOIN', client=client)
         else:
-            if self._counter.get(cid) and self._counter.get(cid) != 'Disconnected':
+            if self._counter.get(cid) and self._counter.get(cid) != 'Disconnected' and self._isJoining(cid, codguid):
                 self.verbose('cid: %s already in authentication queue: aborting join...' %cid)
                 return None
 
-            self._counter[cid] = 1
+            self._startJoining(cid, codguid)
             t = Timer(2, self.newPlayer, (cid, codguid, name))
             t.daemon = True  # a pending timer must never keep B3 alive at shutdown
             t.start()
