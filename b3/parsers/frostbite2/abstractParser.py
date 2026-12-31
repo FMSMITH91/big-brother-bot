@@ -54,8 +54,8 @@ from b3.parsers.frostbite2.util import PlayerInfoBlock
 from b3.parsers.frostbite2.util import MapListBlock
 from b3.parsers.frostbite2.util import BanlistContent
 
-# how long should the bot try to connect to the Frostbite server before giving out (in second)
-GAMESERVER_CONNECTION_WAIT_TIMEOUT = 600
+# longest time to wait between two attempts to connect to the Frostbite server (in second)
+MAX_RECONNECTION_DELAY = 30
 
 class AbstractParser(b3.parser.Parser):
     """
@@ -206,32 +206,37 @@ class AbstractParser(b3.parser.Parser):
             if not self._serverConnection or not self._serverConnection.connected:
                 try:
                     self.setup_frostbite_connection()
+                    self._nbConsecutiveConnFailure = 0
                 except CommandError as err:
                     if err.message and err.message[0] == 'InvalidPasswordHash':
                         self.error("Your rcon password is incorrect: "
                                    "check setting 'rcon_password' in your main config file")
+                        if self.health:
+                            self.health.record_rcon(error='bad RCON password')
                         self.exitcode = 220
                         break
                     else:
-                        self.error(err)
                         # the connection setup did not complete (login, events subscription, ...) but the TCP
                         # connection may be up: close it so the setup is fully retried instead of staying with a
                         # half-initialized connection which never sends us any event
-                        self.close_frostbite_connection()
-                except IOError as err:
-                    self.error("IOError %s"% err)
-                    self.close_frostbite_connection()
+                        self._connection_setup_failed(err)
+                        continue
+                except (IOError, NetworkError) as err:
+                    # server unreachable, or connection lost during the setup (i.e. the game server is restarting)
+                    self._connection_setup_failed(err)
+                    continue
                 except Exception as err:
                     self.error(err)
                     self.exitcode = 220
                     break
 
+            self.runTick()
             packet = None
             try:
-                added, expire, packet = self.frostbite_event_queue.get(timeout=5)
+                added, expire, packet = self.frostbite_event_queue.get(timeout=1)
                 self.routeFrostbitePacket(packet)
             except queue.Empty:
-                self.verbose2("No game server event to treat in the last 5s")
+                pass  # no game server event lately
             except CommandError as err:
                 # it does not matter from the parser perspective if Frostbite command failed
                 # (timeout or bad reply)
@@ -262,6 +267,7 @@ class AbstractParser(b3.parser.Parser):
 
             # wait for threads to finish
             self.wait_for_threads()
+            self.stopHealth(self.exitcode)
 
             # If !die was called, exitcode have been set to 222
             # If !restart was called, exitcode have been set to 221
@@ -277,6 +283,23 @@ class AbstractParser(b3.parser.Parser):
     #                                                                                                                  #
     ####################################################################################################################
 
+    def _connection_setup_failed(self, err):
+        """
+        Close what is left of the connection and wait before the next attempt: 1s, 2s, 4s... at most
+        MAX_RECONNECTION_DELAY. Returns early if B3 is asked to stop.
+        """
+        self.error('Could not set up the connection to the Frostbite2 server: %s', err)
+        if self.health:
+            self.health.record_rcon(error=err)
+        self.close_frostbite_connection()
+        delay = min(2 ** min(self._nbConsecutiveConnFailure, 10), MAX_RECONNECTION_DELAY)
+        self._nbConsecutiveConnFailure += 1
+        for _ in range(delay * 2):
+            if not self.working:
+                break
+            self.runTick(reading=False)
+            time.sleep(.5)
+
     def setup_frostbite_connection(self):
         """
         Initialize the connection with the Frostbite2 server.
@@ -287,18 +310,8 @@ class AbstractParser(b3.parser.Parser):
 
         self._serverConnection = FrostbiteServer(self._rconIp, self._rconPort, self._rconPassword)
 
-        timeout = GAMESERVER_CONNECTION_WAIT_TIMEOUT + time.time()
-        while time.time() < timeout and not self._serverConnection.connected:
-            self.info("Retrying to connect to game server...")
-            time.sleep(2)
-            self.close_frostbite_connection()
-            self._serverConnection = FrostbiteServer(self._rconIp, self._rconPort, self._rconPassword)
-
-        if self._serverConnection is None or not self._serverConnection.connected:
-            self.error("Could not connect to Frostbite2 server")
-            self.close_frostbite_connection()
-            self.shutdown()
-            raise SystemExit()
+        if not self._serverConnection.connected:
+            raise NetworkError("could not connect to the Frostbite2 server")
 
         # listen for incoming game server events
         self._serverConnection.subscribe(self.OnFrosbiteEvent)
@@ -448,7 +461,20 @@ class AbstractParser(b3.parser.Parser):
         else:
             # then we got a command
             if self.output:
-                res = self.output.write(msg, maxRetries=maxRetries, needConfirmation=needConfirmation)
+                try:
+                    res = self.output.write(msg, maxRetries=maxRetries, needConfirmation=needConfirmation)
+                except (CommandFailedError, CommandDisallowedError, CommandUnknownCommandError):
+                    # the game server refused that command: the connection itself is fine
+                    if self.health:
+                        self.health.record_rcon(reply='OK')
+                    raise
+                except Exception as err:
+                    if self.health:
+                        self.health.record_rcon(error=err)
+                    raise
+                if self.health and res is not None:
+                    # None: not connected yet, nothing was sent
+                    self.health.record_rcon(reply='OK')
                 self.output.flush()
                 return res
 
