@@ -596,6 +596,8 @@ class Client(object):
             newName = name.strip()
 
         if self._name == newName:
+            if newName and self.cid not in ('-1', 'Server'):
+                self._exactName = name + '^7'  # the colours may have changed: no new alias nor event for that
             if self.console:
                 self.console.verbose2('Aborted making alias for cid %s: name is the same' % self.cid)
             return
@@ -937,7 +939,7 @@ class Client(object):
 
             name, exactName, ip = self.name, self._exactName, self.ip
             try:
-                return self._auth(name, ip)
+                return self._auth(name, exactName, ip)
             except Exception as e:
                 # most likely the database: the player is not authenticated (nor his bans checked), a later call to
                 # auth() can try again with what the game server said about him
@@ -951,7 +953,7 @@ class Client(object):
         else:
             return False
 
-    def _auth(self, name, ip):
+    def _auth(self, name, exactName, ip):
         """
         Load the client from the storage (or create it) and check his bans. Raises if the storage fails.
         """
@@ -969,6 +971,7 @@ class Client(object):
 
         self.connections = int(self.connections) + 1
         self.name = name
+        self._exactName = exactName  # as the game server wrote it: the parsers match chat lines with it
         self.ip = ip
         self.save()
         self.authed = True
@@ -1750,13 +1753,17 @@ class Clients(dict):
     def sync(self):
         """
         Synchronize the clients list.
+
+        A parser sets emptySyncIsReliable to True when its sync() returns None for "the server did not answer" and {}
+        for "nobody is there". The clients are then dropped on {}, or the next player on a slot would be taken for the
+        previous one. Without it an empty list may only mean that the server did not answer (i.e. while it changes
+        map), so it drops nobody. By default it is True for the parsers which have a _queryPlayerList() method.
         """
         before = dict(self.items())
         mlist = self.console.sync()
-        if mlist is None or not mlist and not hasattr(self.console, '_queryPlayerList'):
-            # the server could not be queried: keep the current list rather than dropping every connected client.
-            # Most parsers give an empty list when the server did not answer (i.e. while it changes map); only those
-            # with a _queryPlayerList() tell it (None) from an empty server.
+        reliable = getattr(self.console, 'emptySyncIsReliable', hasattr(self.console, '_queryPlayerList'))
+        if mlist is None or not mlist and not reliable:
+            # the server could not be queried: keep the current list rather than dropping every connected client
             return
         # querying the server takes time: players may have joined or left (see newClient and disconnect) meanwhile
         with self.newClientLock:

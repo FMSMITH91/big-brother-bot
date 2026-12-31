@@ -143,6 +143,31 @@ class Test_Client(B3TestCase):
 
 
 
+class Test_exactName(B3TestCase):
+    """
+    exactName is the name as the game server writes it: the Quake 3 parsers find out who wrote a chat line with it.
+    """
+
+    def test_colours_survive_authentication(self):
+        for stored in ('Old', 'Admin', None):  # known under another name, under the same one, unknown
+            guid = 'guid%s' % stored
+            if stored:
+                Client(console=self.console, guid=guid, name=stored).save()
+            client = Client(console=self.console, cid='1', guid=guid, name='^1Admin')
+            self.assertTrue(client.auth())
+            self.assertEqual(('Admin', '^1Admin^7'), (client.name, client.exactName), stored)
+
+    def test_change_of_colours_only(self):
+        client = Client(console=self.console, cid='1', guid='someguid', name='^1Joe')
+        self.assertTrue(client.auth())
+        with patch.object(self.console, 'queueEvent') as queueEvent, patch.object(client, 'makeAlias') as makeAlias:
+            client.name = '^2J^3oe'
+            self.assertEqual(('Joe', '^2J^3oe^7'), (client.name, client.exactName))
+            client.name = 'Joe'
+            self.assertEqual(('Joe', 'Joe^7'), (client.name, client.exactName))
+        self.assertFalse(queueEvent.called or makeAlias.called)
+
+
 class Test_auth_database_errors(B3TestCase):
     """
     A database error while a player is authenticated must neither lock him out until he reconnects nor make a new

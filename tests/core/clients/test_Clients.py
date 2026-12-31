@@ -124,6 +124,27 @@ class TestClients(B3TestCase):
             self.clients.sync()
         self.assertEqual([1, 2], sorted(self.clients))
 
+    def test_sync_with_an_empty_server(self):
+        # a parser which tells "no answer" (None) from "nobody there" ({}): a player who stays listed would give his
+        # identity to the next one on his slot
+        self.console.emptySyncIsReliable = True
+        with patch.object(self.console, 'sync', return_value=None):
+            self.clients.sync()
+        self.assertEqual([1, 2], sorted(self.clients))
+        with patch.object(self.console, 'sync', return_value={}):
+            self.clients.sync()
+        self.assertEqual([], list(self.clients))
+
+    def test_sync_switch_wins_over_the_default(self):
+        self.console._queryPlayerList = Mock()
+        self.console.emptySyncIsReliable = False
+        with patch.object(self.console, 'sync', return_value={}):
+            self.clients.sync()
+            self.assertEqual([1, 2], sorted(self.clients))
+            del self.console.emptySyncIsReliable
+            self.clients.sync()
+        self.assertEqual([], list(self.clients))
+
     def test_sync_removes_missing_clients(self):
         with patch.object(self.console, 'sync', return_value={1: self.clients[1]}), \
                 patch.object(self.console, 'queueEvent') as queueEvent:
