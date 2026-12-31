@@ -30,6 +30,7 @@ import threading
 import b3.events
 import b3.plugin
 import os.path
+import re
 import time
 import urllib.request, urllib.error, urllib.parse
 
@@ -57,6 +58,8 @@ class HttpytailPlugin(b3.plugin.Plugin):
     _nbConsecutiveConnFailure = 0
     _logAppend = False
     _httpdelay = 0.150
+    _rangeWarned = False
+    _stopTimeout = 5            # max time (in sec) to wait for the thread at shutdown
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -104,7 +107,10 @@ class HttpytailPlugin(b3.plugin.Plugin):
         if self.config:
             
             try:
-                self._connectionTimeout = self.config.getint('settings', 'timeout')
+                timeout = self.config.getint('settings', 'timeout')
+                if timeout <= 0:
+                    raise ValueError('timeout must be greater than 0')
+                self._connectionTimeout = timeout
                 self.debug('loaded settings/timeout: %s' % self._connectionTimeout)
             except NoOptionError:
                 self.warning('could not find settings/timeout in config file, '
@@ -156,8 +162,9 @@ class HttpytailPlugin(b3.plugin.Plugin):
         if self.thread1 and self.thread1.is_alive():
             self.debug("stopping thread")
             self.stop_event.set()
-            self.thread1.join()
-            self.debug("thread stopped")
+            # the thread may be waiting for the server: do not hold B3 shutdown (it is a daemon thread)
+            self.thread1.join(self._stopTimeout)
+            self.debug("thread still waiting for the server" if self.thread1.is_alive() else "thread stopped")
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -173,6 +180,40 @@ class HttpytailPlugin(b3.plugin.Plugin):
         """
         def http_error_206(self, url, fp, errcode, errmsg, headers, data=None):
             pass
+
+    def read_diff(self, response, start, end):
+        """
+        Read the bytes start (included) to end (excluded) of the remote file from the response to a Range request.
+        :param response: The HTTP response
+        :param start: The offset of the first byte to get
+        :param end: The offset following the last byte to get
+        :return: The bytes read (fewer than requested if the response is shorter)
+        :raise ValueError: If the response is not what has been requested
+        """
+        status = response.getcode()
+        if status == 206:
+            content_range = response.info().get('Content-Range') or ''
+            m = re.match(r'^\s*bytes\s+(\d+)-(\d+)/', content_range)
+            if not m or int(m.group(1)) != start:
+                raise ValueError('requested bytes from offset %s, the server sent Content-Range: %r' %
+                                 (start, content_range))
+        elif status == 200:
+            # the server ignores the Range header and sends the whole file: skip what we already have
+            if not self._rangeWarned:
+                self._rangeWarned = True
+                self.warning('the web server does not support Range requests: the whole game log has to be '
+                             'downloaded each time it changes')
+            skipped = 0
+            while skipped < start and not self.stop_event.is_set():
+                block = response.read(min(65536, start - skipped))
+                if not block:
+                    break
+                skipped += len(block)
+            if skipped < start:
+                return b''
+        else:
+            raise ValueError('unexpected HTTP status %s' % status)
+        return response.read(end - start)
 
     def update(self):
         """
@@ -237,7 +278,7 @@ class HttpytailPlugin(b3.plugin.Plugin):
                     opener = urllib.request.build_opener()
 
                 # opening the full file and detect its size
-                webFile = opener.open(req)
+                webFile = opener.open(req, timeout=self._connectionTimeout)
                 urllib.request.install_opener(opener)
                 filestats = webFile.info()
                 content_length = filestats.get('Content-Length')
@@ -275,21 +316,24 @@ class HttpytailPlugin(b3.plugin.Plugin):
                         b1 = b2 - self._maxGap
 
                     # We add the Range header here, this is the one permitting to fetch only a part of an http remote
-                    # file
-                    range_bytes = "bytes=%s-%s" % (b1, b2)
+                    # file (the end of a range is included)
+                    range_bytes = "bytes=%s-%s" % (b1, b2 - 1)
                     self.verbose("requesting range %s" % range_bytes)
                     req.add_header("Range", range_bytes)
                     # Opening the section we want from the remote file
-                    webFileDiff = httpopener.open(req)
+                    webFileDiff = httpopener.open(req, timeout=self._connectionTimeout)
 
                     # Adding the difference to our file (the file is cleaned at each startup by b3, in parser.py)
-                    self.file.write(webFileDiff.read())
-                    # We update the current cursor position to the size of the remote file
-                    self._remoteFileOffset = remoteSize
+                    try:
+                        diff = self.read_diff(webFileDiff, b1, b2)
+                    finally:
+                        # we close the distant file
+                        webFileDiff.close()
+                    self.file.write(diff)
+                    # We move the cursor by what we actually received
+                    self._remoteFileOffset = b1 + len(diff)
 
-                    self.verbose("%s bytes downloaded" % webFileDiff.info().get('Content-Length'))
-                    # Finally, we close the distant file
-                    webFileDiff.close()
+                    self.verbose("%s bytes downloaded" % len(diff))
 
                 # closing the local temporary file
                 self.file.close()
