@@ -1622,7 +1622,7 @@ class AdminPlugin(b3.plugin.Plugin):
         """
         <client> <group> - add a client to a group
         """
-        m = re.match('^([0-9]|.{2,}) ([a-z][a-z0-9]+)$', data, re.I)
+        m = re.match('^(.{2,}|[0-9]) ([a-z][a-z0-9]+)$', data, re.I)
         if not m:
             client.message(self.getMessage('invalid_parameters'))
             return
@@ -1659,7 +1659,7 @@ class AdminPlugin(b3.plugin.Plugin):
         """
         <client> <group> - remove a client from a group
         """
-        m = re.match('^([0-9]|[^ ]{2,}) ([a-z]+)$', cid)
+        m = re.match('^([^ ]{2,}|[0-9]) ([a-z]+)$', cid)
         if not m:
             client.message(self.getMessage('invalid_parameters'))
         else:
