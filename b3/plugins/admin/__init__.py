@@ -1238,6 +1238,11 @@ class AdminPlugin(b3.plugin.Plugin):
             client.message(self.getMessage('group_unknown', {'group_name': groupname}))
             return
 
+        if not group.level:
+            # mask level 0 means "not masked"
+            client.message('^7Cannot mask as %s: choose a group of level 1 or higher' % group.name)
+            return
+
         sclient.maskLevel = group.level
         sclient.save()
 
@@ -1614,7 +1619,7 @@ class AdminPlugin(b3.plugin.Plugin):
         """
         <client> <group> - add a client to a group
         """
-        m = re.match('^(.{2,}) ([a-z][a-z0-9]+)$', data, re.I)
+        m = re.match('^([0-9]|.{2,}) ([a-z][a-z0-9]+)$', data, re.I)
         if not m:
             client.message(self.getMessage('invalid_parameters'))
             return
@@ -1651,7 +1656,7 @@ class AdminPlugin(b3.plugin.Plugin):
         """
         <client> <group> - remove a client from a group
         """
-        m = re.match('^([^ ]{2,}) ([a-z]+)$', cid)
+        m = re.match('^([0-9]|[^ ]{2,}) ([a-z]+)$', cid)
         if not m:
             client.message(self.getMessage('invalid_parameters'))
         else:
@@ -2096,7 +2101,7 @@ class AdminPlugin(b3.plugin.Plugin):
         <name> <command> - run a command as a different user
         """
         m = self.parseUserCmd(data)
-        if not m or m[1] == '':
+        if not m or not m[1]:
             client.message(self.getMessage('invalid_parameters'))
         else:
             sclient = self.findClientPrompt(m[0], client)
@@ -2165,7 +2170,7 @@ class AdminPlugin(b3.plugin.Plugin):
         <name> <notice> - add a good/bad behavior note for the player
         """
         m = self.parseUserCmd(data)
-        if not m or m[0] == '' or m[1] == '':
+        if not m or not m[0] or not m[1]:
             client.message(self.getMessage('invalid_parameters'))
         else:
             cid, notice = m

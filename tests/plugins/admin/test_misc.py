@@ -250,3 +250,33 @@ class Test_unidentified_target(Admin_functional_test):
             self.assertEqual(['Unrecognized command hlep'], player.message_history)
             self.joe.says('!hlep')
             self.assertEqual(1, spell.call_count)
+
+
+class Test_command_arguments(Admin_functional_test):
+
+    def setUp(self):
+        Admin_functional_test.setUp(self)
+        self.init()
+        self.joe.connects('0')
+        self.mike.connects('4')
+
+    def test_putgroup_and_ungroup_with_a_slot_number(self):
+        self.joe.says('!putgroup 4 mod')
+        self.assertEqual(8, self.mike.groupBits)
+        self.joe.says('!ungroup 4 mod')
+        self.assertEqual(0, self.mike.groupBits)
+
+    def test_missing_argument(self):
+        for command in ('!notice 4', '!runas 4'):
+            self.joe.clearMessageHistory()
+            self.joe.says(command)
+            self.assertEqual(['Invalid parameters'], self.joe.message_history, command)
+        self.assertEqual(0, self.console.storage.numPenalties(self.mike, 'Notice'))
+
+    def test_mask_as_guest(self):
+        # mask level 0 is "not masked"
+        self.joe.says('!mask reg')
+        self.joe.clearMessageHistory()
+        self.joe.says('!mask guest')
+        self.assertEqual(['Cannot mask as Guest: choose a group of level 1 or higher'], self.joe.message_history)
+        self.assertEqual(2, self.joe.maskLevel)
