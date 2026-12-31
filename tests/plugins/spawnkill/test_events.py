@@ -371,3 +371,24 @@ class Test_events(SpawnkillTestCase):
             self.mike.kills(self.bill)
         # THEN
         inflict.assert_called_once_with('kill', self.mike, 'spawnkilling is not allowed on this server!')
+
+    def test_team_spawnkill_event_only_within_the_delay(self):
+        # GIVEN
+        self.init(dedent(r"""
+            [kill]
+            maxlevel: admin
+            delay: 10
+            penalty: warn
+            duration: 3m
+            reason: spawnkilling is not allowed on this server!
+        """))
+        self.mike.connects("1")
+        self.bill.connects("2")
+        event_type = self.console.getEventID('EVT_CLIENT_SPAWNKILL_TEAM')
+        for seconds, expected in ((5, 1), (60, 0)):
+            self.bill.setvar(self.p, 'spawntime', self.console.time() - seconds)
+            with patch.object(self.console, 'queueEvent') as queue_event:
+                # WHEN
+                self.p.onKillTeam(self.console.getEvent('EVT_CLIENT_KILL_TEAM', client=self.mike, target=self.bill))
+            # THEN
+            self.assertEqual(expected, [c[0][0].type for c in queue_event.call_args_list].count(event_type))

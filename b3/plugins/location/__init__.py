@@ -223,7 +223,7 @@ class LocationPlugin(b3.plugin.Plugin):
                     cmd.sayLoudOrPM(client, self.getMessage('cmd_distance_self', self.getMessageVariables(sclient)))
                 else:
                     distance = self.getLocationDistance(client, sclient)
-                    if not distance:
+                    if distance is False:  # 0.0 is a distance
                         cmd.sayLoudOrPM(client, self.getMessage('cmd_distance_failed', self.getMessageVariables(sclient)))
                     else:
                         variables = self.getMessageVariables(sclient)

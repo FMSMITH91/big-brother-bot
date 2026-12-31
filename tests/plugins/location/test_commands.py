@@ -173,3 +173,14 @@ class Test_commands(LocationTestCase):
         self.bill.says("!isp mike")
         # THEN
         self.assertListEqual(['Could not determine Mike isp'], self.bill.message_history)
+
+    def test_cmd_distance_same_place(self):
+        # GIVEN
+        self.mike.connects('1')
+        self.bill.connects('2')
+        self.bill.location = self.mike.location
+        # WHEN
+        self.mike.clearMessageHistory()
+        self.mike.says("!distance bill")
+        # THEN
+        self.assertListEqual(['Bill is 0.0 km away from you'], self.mike.message_history)

@@ -140,12 +140,14 @@ class MakeroomPlugin(Plugin):
                 if self._min_free_slots < 0:
                     self.warning("automation/min_free_slots cannot be less than 0")
                     self.uninstall_automation()
-                if self._min_free_slots >= self._total_slots:
+                elif self._min_free_slots >= self._total_slots:
                     self.warning("automation/min_free_slots must be less than automation/total_slots")
                     self.uninstall_automation()
 
     def uninstall_automation(self):
         self._automation_enabled = None
+        self._total_slots = None
+        self._min_free_slots = None
         # remove !makeroomauto command
         if 'makeroomauto' in self._adminPlugin._commands:
             self._adminPlugin._commands.pop('makeroomauto')
@@ -211,6 +213,9 @@ class MakeroomPlugin(Plugin):
             return
         if not data or data.lower() not in ('on', 'off'):
             client.message('^7expecting \'on\' or \'off\'')
+            return
+        if data.lower() == 'on' and (self._total_slots is None or self._min_free_slots is None):
+            client.message('^7automation is not configured: set total_slots and min_free_slots in the plugin config file')
             return
         self._automation_enabled = data.lower() == 'on'
         if self._automation_enabled:
