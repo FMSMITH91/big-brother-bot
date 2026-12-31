@@ -235,11 +235,6 @@ class XlrstatsPlugin(b3.plugin.Plugin):
                 player.hide = 1
                 self.save_Stat(player)
 
-        # determine the ability to work with damage based assists
-        if self.console.gameName in self._damage_able_games:
-            self.assist_timespan = self.damage_assist_release
-            self._damage_ability = True
-
         # investigate if we can and want to keep a history
         self._xlrstatstables = [self.playerstats_table, self.weaponstats_table, self.weaponusage_table,
                                 self.bodyparts_table, self.playerbody_table, self.opponents_table, self.mapstats_table,
@@ -314,7 +309,7 @@ class XlrstatsPlugin(b3.plugin.Plugin):
         self.hide_bots = self.getSetting('settings', 'hide_bots', b3.BOOL, self.hide_bots)
         self.exclude_bots = self.getSetting('settings', 'exclude_bots', b3.BOOL, self.exclude_bots)
         self.min_players = self.getSetting('settings', 'minplayers', b3.INT, self.min_players, lambda x: int(max(x, 0)))
-        self.webfront_version = self.getSetting('settings', 'webfrontversion', b3.STR, self.webfront_version)
+        self.webfront_version = self.getSetting('settings', 'webfrontversion', b3.INT, self.webfront_version)
         self.webfront_url = self.getSetting('settings', 'webfronturl', b3.STR, self.webfront_url)
         self.webfront_config_nr = self.getSetting('settings', 'servernumber', b3.INT, self.webfront_config_nr, validate_server_nr)
         self.keep_history = self.getSetting('settings', 'keep_history', b3.BOOL, self.keep_history)
@@ -329,6 +324,10 @@ class XlrstatsPlugin(b3.plugin.Plugin):
         self.tk_penalty_percent = self.getSetting('settings', 'tk_penalty_percent', b3.FLOAT, self.tk_penalty_percent)
         self.assist_timespan = self.getSetting('settings', 'assist_timespan', b3.INT, self.assist_timespan)
         self.damage_assist_release = self.getSetting('settings', 'damage_assist_release', b3.INT, self.damage_assist_release)
+        # determine the ability to work with damage based assists
+        if self.console.gameName in self._damage_able_games:
+            self.assist_timespan = self.damage_assist_release
+            self._damage_ability = True
         self.prematch_maxtime = self.getSetting('settings', 'prematch_maxtime', b3.INT, self.prematch_maxtime)
         self.announce = self.getSetting('settings', 'announce', b3.BOOL, self.announce)
         self.keep_time = self.getSetting('settings', 'keep_time', b3.BOOL, self.keep_time)
@@ -840,6 +839,9 @@ class XlrstatsPlugin(b3.plugin.Plugin):
                 continue
             elif time.time() - v < self.assist_timespan:
                 assister = self.console.clients.getByCID(k)
+                if assister is None:
+                    # he left the game since
+                    continue
                 self.verbose('----> XLRstats: assister = %s', assister.name)
 
                 anonymous = None

@@ -836,6 +836,23 @@ class Test_database_portability(XlrstatsTestCase):
         self.assertIn("'TempBan'", queries[0])
 
 
+class Test_kill_with_assister_gone(XlrstatsTestCase):
+
+    def test_kill_is_recorded(self):
+        self.init()
+        self.p._xlrstats_active = True
+        p1 = FakeClient(self.console, name="P1", guid="P1_GUID", groupBits=1, team=TEAM_RED)
+        p2 = FakeClient(self.console, name="P2", guid="P2_GUID", groupBits=1, team=TEAM_BLUE)
+        p3 = FakeClient(self.console, name="P3", guid="P3_GUID", groupBits=1, team=TEAM_RED)
+        for cid, player in (('1', p1), ('2', p2), ('3', p3)):
+            player.connects(cid)
+        p3.damages(p2, 60)
+        p3.disconnects()
+        p1.kills(p2)
+        self.assertEqual(1, self.p.get_PlayerStats(p1).kills)
+        self.assertEqual(1, self.p.get_PlayerStats(p2).deaths)
+
+
 class Test_world_client(XlrstatsTestCase):
 
     def test_enemy_territory(self):
@@ -862,3 +879,23 @@ class Test_world_client(XlrstatsTestCase):
         self.p.save_Stat(player)
         self.p.correctStats()
         self.assertAlmostEqual(1100, self.p.get_PlayerStats(p1).skill, 1)
+
+
+class Test_reload(XlrstatsTestCase):
+
+    def test_assist_timespan_of_damage_based_games(self):
+        self.console.gameName = 'cod4'
+        self.init()
+        self.assertEqual(10, self.p.assist_timespan)
+        self.p.onLoadConfig()
+        self.assertEqual(10, self.p.assist_timespan)
+
+
+class Test_webfront_version(XlrstatsTestCase):
+
+    def test_version_2_url(self):
+        self.init()
+        self.p.webfront_url = 'http://localhost/xlrstats'
+        with patch('urllib.request.urlopen', side_effect=OSError) as urlopen:
+            self.p.getWebsiteVariables()
+        urlopen.assert_called_once_with('http://localhost/xlrstats/?config=0&func=pluginreq')
