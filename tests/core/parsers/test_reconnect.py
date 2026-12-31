@@ -22,6 +22,7 @@
 #                                                                     #
 # ################################################################### #
 
+import queue
 import socket
 import threading
 import time
@@ -31,9 +32,12 @@ from unittest.mock import Mock, patch
 from b3.config import XmlConfigParser
 from b3.fake import FakeConsole
 from b3.parsers import chiv
+from b3.parsers.arma3 import Arma3Parser
+from b3.parsers.battleye.abstractParser import AbstractParser
 from b3.parsers.chiv import ChivParser
 from b3.parsers.frontline import FrontlineParser
 from b3.parsers.homefront import HomefrontParser
+from b3.parsers.ravaged import RavagedParser
 from b3.parsers.frontline.protocol import Client as FrontlineClient
 from b3.parsers.homefront.protocol import Client as HomefrontClient
 
@@ -189,3 +193,38 @@ class Test_main_loops(unittest.TestCase):
 
     def test_chiv(self):
         self.run_parser(ChivParser)
+
+    def run_connected_parser(self, cls, base, queue_name):
+        """
+        run() of the parsers which read the game events from a queue: a quiet server is a healthy one
+        """
+        bases = base.__bases__
+        base.__bases__ = (FakeConsole,)
+        self.addCleanup(setattr, base, '__bases__', bases)
+        conf = XmlConfigParser()
+        conf.loadFromString('<configuration></configuration>')
+        parser = cls(conf)
+        parser.output = Mock()
+        parser.screen = Mock()
+        parser.exitcode = 0
+        parser.exiting = threading.Lock()
+        parser._serverConnection = Mock(connected=True)
+
+        def stop(**kwargs):
+            parser.working = False
+            raise queue.Empty
+
+        events = Mock()
+        events.get.side_effect = stop
+        with patch.object(parser, 'runTick') as tick, patch.object(parser, 'stopHealth') as stop_health, \
+                patch.object(parser, 'updateDocumentation'), patch.object(parser, queue_name, events), \
+                patch('time.sleep'):
+            parser.run()
+        tick.assert_called_once_with(reading=True)
+        stop_health.assert_called_once_with(0)
+
+    def test_battleye(self):
+        self.run_connected_parser(Arma3Parser, AbstractParser, 'battleye_event_queue')
+
+    def test_ravaged(self):
+        self.run_connected_parser(RavagedParser, RavagedParser, 'game_event_queue')
