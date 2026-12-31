@@ -109,6 +109,108 @@ class IourtTestCase(unittest.TestCase):
                 yield self.make(version, dict(players) if players else None)
 
 
+class Test_getTeam(IourtTestCase):
+
+    def test_names_letters_and_numbers(self):
+        for parser in self.each():
+            for team, values in ((TEAM_RED, ('red', 'RED', 'r', '1', 1)), (TEAM_BLUE, ('blue', 'b', '2', 2)),
+                                 (TEAM_SPEC, ('spectator', 'SPECTATOR', 's', '3', 3)),
+                                 (TEAM_UNKNOWN, ('free', 'f', '0', 0, -1, None, '', 'junk'))):
+                for value in values:
+                    self.assertEqual(team, parser.getTeam(value), repr(value))
+
+    def test_team_of_the_userinfochanged_line(self):
+        for parser in self.each():
+            client = parser.clients.newClient('3', name='Joe', guid=GUID_JOE, ip='1.2.3.4')
+            for number, team in (('1', TEAM_RED), ('2', TEAM_BLUE), ('3', TEAM_SPEC)):
+                parser.parseLine(r'ClientUserinfochanged: 3 n\Joe\t' + '\\' + number + r'\r\2\tl\0')
+                self.assertEqual(team, client.team)
+
+
+class Test_userinfo(IourtTestCase):
+
+    def test_unexpected_team_does_not_hide_the_player(self):
+        for parser in self.each():
+            parser.parseLine(r'ClientUserinfo: 3 \ip\1.2.3.4:27960\name\Joe\team\junk\cl_guid' + '\\' + GUID_JOE)
+            self.assertIsNotNone(parser.clients.getByCID('3'))
+
+    def test_player_cannot_pass_for_a_bot(self):
+        for parser in self.each():
+            parser.parseLine(r'ClientUserinfo: 3 \ip\1.2.3.4:27960\name\Joe\skill\5.000000')
+            client = parser.clients.getByCID('3')
+            self.assertFalse(client.bot)
+            self.assertEqual('1.2.3.4', client.ip)
+
+    def test_bot(self):
+        for parser in self.each():
+            parser.parseLine(r'ClientUserinfo: 0 \gear\GMIORAA\team\blue\skill\5.000000\characterfile'
+                             r'\bots/ut_chicken_c.c\name\Chicken')
+            client = parser.clients.getByCID('0')
+            self.assertTrue(client.bot)
+            self.assertEqual('BOT0', client.guid)
+
+
+class Test_connected_players(IourtTestCase):
+
+    PLAYERS = {'2': ('Joe', GUID_JOE, '1.2.3.4', 'RED'), '4': ('Jack', GUID_JACK, '5.6.7.8', 'SPECTATOR')}
+
+    def connections(self, parser, guid):
+        from b3.clients import Client
+        return parser.storage.getClient(Client(guid=guid)).connections
+
+    def test_authenticated_once_and_teams_known(self):
+        for parser in self.each(self.PLAYERS):
+            parser.pluginsStarted()
+            joe, jack = parser.clients.getByCID('2'), parser.clients.getByCID('4')
+            self.assertTrue(joe.authed and jack.authed)
+            self.assertEqual((TEAM_RED, TEAM_SPEC), (joe.team, jack.team))
+            # WHEN B3 reads the log again after a pause
+            parser.unpause()
+            # THEN these are the same clients, not authenticated again
+            self.assertIs(joe, parser.clients.getByCID('2'))
+            self.assertIs(jack, parser.clients.getByCID('4'))
+            self.assertEqual(1, self.connections(parser, GUID_JOE))
+
+    def test_slot_reused_during_a_pause(self):
+        # the new player comes from another address, or from the same one
+        for ip in ('9.9.9.9', '1.2.3.4'):
+            for parser in self.each(self.PLAYERS):
+                parser.pluginsStarted()
+                joe = parser.clients.getByCID('2')
+                joe.groupBits = 128
+                joe.save()
+                parser.server.players['2'] = ('Jim', 'C' * 32, ip, 'BLUE')
+                # WHEN
+                parser.unpause()
+                # THEN the new player does not get the identity of the one who left
+                jim = parser.clients.getByCID('2')
+                self.assertIsNot(joe, jim)
+                self.assertNotEqual(joe.id, jim.id)
+                self.assertEqual(('Jim', 'C' * 32, 0, TEAM_BLUE), (jim.name, jim.guid, jim.maxLevel, jim.team))
+
+    def test_teamlist_of_a_server_with_more_than_26_slots(self):
+        for parser in self.each(self.PLAYERS):
+            parser.cvarList = Mock(return_value={'g_redteamlist': 'AZ[', 'g_blueteamlist': 'B'})
+            teams = parser.getPlayerTeams()
+            self.assertEqual([TEAM_RED, TEAM_BLUE, TEAM_RED, TEAM_RED], [teams[c] for c in ('0', '1', '25', '26')])
+
+
+class Test_spamcontrol_patch(IourtTestCase):
+
+    def test_radio_message_counts_once_after_a_pause(self):
+        from b3.plugins.spamcontrol import SpamcontrolPlugin
+        for parser in self.each(versions=('42', '43')):
+            parser.Events.createEvent('EVT_CLIENT_RADIO', 'Event client radio')
+            plugin = SpamcontrolPlugin(parser, CfgConfigParser())
+            plugin.onChat = Mock()
+            parser.getPlugin = Mock(return_value=plugin)
+            parser.pluginsStarted()
+            parser.unpause()
+            parser.unpause()
+            plugin.parseEvent(parser.getEvent('EVT_CLIENT_RADIO', client=Mock(), data={}))
+            self.assertEqual(1, plugin.onChat.call_count)
+
+
 class Test_auth_database_error(IourtTestCase):
 
     def assertNotAuthenticated(self, parser, broken, whois=None):

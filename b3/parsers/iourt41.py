@@ -361,6 +361,7 @@ class Iourt41Parser(AbstractParser):
         for cid in list(plist.keys()):
             userinfostring = self.queryClientUserInfoByCid(cid)
             if userinfostring:
+                self._disconnectReplacedClient(cid, userinfostring)
                 self.OnClientuserinfo(None, userinfostring)
         
         player_teams = dict()
@@ -385,12 +386,26 @@ class Iourt41Parser(AbstractParser):
                     self.debug('Fixing client team for %s : %s is now %s' % (client.name, client.team, newteam))
                     setattr(client, 'team', newteam)
             
+    def _disconnectReplacedClient(self, cid, userinfostring):
+        """
+        Forget the client on this slot when the server reports another player there: he left while the log was not
+        read, and the new player must be authenticated, not given the previous player's identity.
+        """
+        client = self.clients.getByCID(cid)
+        cl_guid = self.parseUserInfo(userinfostring).get('cl_guid')
+        if client and cl_guid:
+            known = getattr(client, 'cl_guid', None) or client.guid
+            if known and known != cl_guid:
+                self.debug('slot %s is now used by another player: disconnecting %s', cid, client.name)
+                client.disconnect()
+
     def unpause(self):
         """
         Unpause B3 log parsing.
         """
-        self.pluginsStarted()  # so we get teams refreshed
+        # drop the players who left before refreshing the others
         self.clients.sync()
+        self.pluginsStarted()  # so we get teams refreshed
         b3.parser.Parser.unpause(self)
 
     ####################################################################################################################
@@ -450,6 +465,15 @@ class Iourt41Parser(AbstractParser):
         if client:
             return b3.events.Event(self.getEventID('EVT_CLIENT_JOIN'), data=data, client=client)
 
+    @staticmethod
+    def isBotUserinfo(bclient):
+        """
+        Tell whether a parsed userinfo is the one of a bot. The server adds the address of every real player to his
+        userinfo, so a player cannot pass for a bot by sending the keys a bot has.
+        """
+        return 'cl_guid' not in bclient and 'skill' in bclient and \
+            bclient.get('ip', '').split(':')[0] in ('', 'bot', '0.0.0.0')
+
     def OnClientuserinfo(self, action, data, match=None):
         # 2 \ip\145.99.135.227:27960\challenge\-232198920\qport\2781\protocol\68\battleye\1\name\[SNT]^1XLR^78or...
         # connecting bot:
@@ -457,7 +481,7 @@ class Iourt41Parser(AbstractParser):
         bclient = self.parseUserInfo(data)
 
         bot = False
-        if 'cl_guid' not in bclient and 'skill' in bclient:
+        if self.isBotUserinfo(bclient):
             # must be a bot connecting
             self.bot('Bot connecting!')
             bclient['ip'] = '0.0.0.0'
@@ -1195,26 +1219,15 @@ class Iourt41Parser(AbstractParser):
         Return a B3 team given the team value.
         :param team: The team value
         """
-        if str(team).lower() == 'red':
-            team = 1
-        elif str(team).lower() == 'blue':
-            team = 2
-        elif str(team).lower() == 'spectator':
-            team = 3
-        elif str(team).lower() == 'free':
-            team = -1  # will fall back to b3.TEAM_UNKNOWN
-
-        team = int(team)
-        if team == 1:
-            result = b3.TEAM_RED
-        elif team == 2:
-            result = b3.TEAM_BLUE
-        elif team == 3:
-            result = b3.TEAM_SPEC
-        else:
-            result = b3.TEAM_UNKNOWN
-
-        return result
+        # the value may come from the player (userinfo): anything unexpected is an unknown team, never an exception
+        value = str(team).lower()
+        if value in ('red', 'r', '1'):
+            return b3.TEAM_RED
+        if value in ('blue', 'b', '2'):
+            return b3.TEAM_BLUE
+        if value in ('spectator', 's', '3'):
+            return b3.TEAM_SPEC
+        return b3.TEAM_UNKNOWN
 
     def defineGameType(self, gametype_int):
         """
@@ -1423,9 +1436,10 @@ class Iourt41Parser(AbstractParser):
         see http://forums.urbanterror.net/index.php/topic,9356.0.html
         """
         player_teams = dict()
-        letters2slots = dict(A='0', C='2', B='1', E='4', D='3', G='6', F='5', I='8', H='7', K='10', J='9', M='12',
-                             L='11', O='14', N='13', Q='16', P='15', S='18', R='17', U='20', T='19', W='22',
-                             V='21', Y='24', X='23', Z='25')
+
+        def slot(letter):
+            # slot 0 is 'A', slot 1 is 'B'... on servers with more than 26 slots the list goes on after 'Z'
+            return str(ord(letter) - ord('A'))
 
         players_data = self.write('players')
         for line in players_data.split('\n')[3:]:
@@ -1440,12 +1454,12 @@ class Iourt41Parser(AbstractParser):
         g_blueteamlist = cvars.get('g_blueteamlist')
         if g_blueteamlist:
             for letter in g_blueteamlist:
-                player_teams[letters2slots[letter]] = b3.TEAM_BLUE
+                player_teams[slot(letter)] = b3.TEAM_BLUE
 
         g_redteamlist = cvars.get('g_redteamlist')
         if g_redteamlist:
             for letter in g_redteamlist:
-                player_teams[letters2slots[letter]] = b3.TEAM_RED
+                player_teams[slot(letter)] = b3.TEAM_RED
         return player_teams
 
     def _getDamagePoints(self, weapon, hitloc):

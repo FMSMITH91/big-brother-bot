@@ -570,11 +570,13 @@ class Iourt42Parser(Iourt41Parser):
 
     def pluginsStarted(self):
         """
-        Called when all plugins are started.
+        Called when all plugins are started, and when B3 reads the log again after a pause.
         """
         self.spamcontrolPlugin = self.getPlugin("spamcontrol")
         if self.spamcontrolPlugin:
             self.patch_spamcontrolPlugin()
+        # authenticate the players who are already connected and get their teams
+        Iourt41Parser.pluginsStarted(self)
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -677,7 +679,7 @@ class Iourt42Parser(Iourt41Parser):
         # 0 \gear\GMIORAA\team\blue\skill\5.000000\characterfile\bots/ut_chicken_c.c\color\4\sex\male\race\2\snaps\20\..
         bclient = self.parseUserInfo(data)
         bot = False
-        if not 'cl_guid' in bclient and 'skill' in bclient:
+        if self.isBotUserinfo(bclient):
             # must be a bot connecting
             self.bot('Bot connecting!')
             bclient['ip'] = '0.0.0.0'
@@ -1315,6 +1317,10 @@ class Iourt42Parser(Iourt41Parser):
         """
         This method alters the Spamcontrol plugin after it started to make it aware of RADIO spam.
         """
+        if 'onRadio' in vars(self.spamcontrolPlugin):
+            # already done: a second handler would count each radio message twice
+            return
+
         self.info("Patching spamcontrol plugin...")
 
         def onRadio(this, event):
