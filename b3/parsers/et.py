@@ -239,8 +239,7 @@ class EtParser(AbstractParser):
         bclient = self.parseUserInfo(cid + ' ' + data)
         if bclient and client:
             # update the existing client
-            for k, v in bclient.items():
-                setattr(client, k, v)
+            self.updateClientFromUserinfo(client, bclient)
 
     def OnGib(self, action, data, match=None):
         victim = self.clients.getByCID(match.group('cid'))

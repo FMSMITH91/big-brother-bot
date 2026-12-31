@@ -314,17 +314,7 @@ class Oa081Parser(AbstractParser):
         Parse an infostring.
         :param info: The infostring to be parsed.
         """
-        player_id, info = info.split(' ', 1)
-        # If userinfo not starting with \ character, prepend it to avoid breaking regex
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-        data = dict()
-        for o in options:
-            data[o[0]] = o[1]
-
-        data['cid'] = player_id
+        data = self.splitUserInfo(info)
         if 'n' in data:
             data['name'] = data['n']
 
@@ -379,8 +369,7 @@ class Oa081Parser(AbstractParser):
 
                 if client:
                     # update existing client
-                    for k, v in bclient.items():
-                        setattr(client, k, v)
+                    self.updateClientFromUserinfo(client, bclient)
                 else:
                     if not 'name' in bclient:
                         bclient['name'] = self._empty_name_default

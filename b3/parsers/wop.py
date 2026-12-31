@@ -205,18 +205,7 @@ class WopParser(AbstractParser):
         :param info: The infostring to be parsed.
         """
         # 3 n\Dr.Schraube\t\0\model\padman/padsoldier_red\hmodel\padman/padsoldier_red\c1\4\c2\1\hc\100\w\0\l\0\tt\...
-        player_id, info = info.split(' ', 1)
-
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-
-        data = dict()
-        for o in options:
-            data[o[0]] = o[1]
-
-        data['cid'] = player_id
+        data = self.splitUserInfo(info)
 
         if 'n' in data:
             data['name'] = data['n']
@@ -296,8 +285,7 @@ class WopParser(AbstractParser):
                 # update existing client
                 bclient['cl_guid'] = client.guid 
                 bclient['ip'] = client.ip
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 bot = True if bclient['cl_guid'][:3] == 'BOT' else False

@@ -250,16 +250,7 @@ class Sof2Parser(AbstractParser):
         :param info: The infostring to be parsed.
         """
         # 0 \ip\145.99.135.000:-12553\cl_guid\XXXXD914662572D3649B94B1EA5F921\cl_punkbuster\0\details\5\name\xlr8or...
-        player_id, info = info.split(' ', 1)
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-        data = dict()
-        for o in options:
-            data[o[0]] = o[1]
-
-        data['cid'] = player_id
+        data = self.splitUserInfo(info)
         if 'n' in data:
             data['name'] = data['n']
 
@@ -348,8 +339,7 @@ class Sof2Parser(AbstractParser):
             client = self.clients.getByCID(bclient['cid'])
             if client:
                 # update existing client
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 if self.PunkBuster:
@@ -419,8 +409,7 @@ class Sof2Parser(AbstractParser):
                 # update existing client
                 bclient['cl_guid'] = client.guid
                 bclient['ip'] = client.ip
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 client = self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],

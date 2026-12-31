@@ -429,19 +429,7 @@ class Iourt41Parser(AbstractParser):
         """
         # 2 \ip\145.99.135.227:27960\challenge\-232198920\qport\2781\protocol\68\battleye\1\name\[SNT]^1XLR^78or...
         # 7 n\[SNT]^1XLR^78or\t\3\r\2\tl\0\f0\\f1\\f2\\a0\0\a1\0\a2\0
-        player_id, info = info.split(' ', 1)
-
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        self.verbose2('Parsing userinfo: %s', info)
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-
-        data = dict()
-        for o in options:
-            data[o[0]] = o[1]
-
-        data['cid'] = player_id
+        data = self.splitUserInfo(info)
         return data
 
     ####################################################################################################################
@@ -502,9 +490,7 @@ class Iourt41Parser(AbstractParser):
                 for k, v in bclient.items():
                     if hasattr(client, 'gear') and k == 'gear' and client.gear != v:
                         self.queueEvent(b3.events.Event(self.getEventID('EVT_CLIENT_GEAR_CHANGE'), v, client))
-                    if not k.startswith('_') and k not in ('login', 'password', 'groupBits', 'maskLevel',
-                                                           'autoLogin', 'greeting'):
-                        setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 # make a new client
                 if self.PunkBuster:

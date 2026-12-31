@@ -223,8 +223,7 @@ class Wop15Parser(AbstractParser):
             if client:
                 # update existing client
                 bclient['ip'] = client.ip
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
 
     def OnClientdisconnect(self, action, data, match=None):
         client = self.clients.getByCID(data)
@@ -437,12 +436,11 @@ class Wop15Parser(AbstractParser):
             client = self.clients.getByCID(bclient['cid'])
             if client:
                 # update existing client
-                for k, v in bclient.items():
-                    setattr(client, k, v)
+                self.updateClientFromUserinfo(client, bclient)
             else:
                 cid = bclient['cid']
                 del bclient['cid']
-                client = self.clients.newClient(cid, state=b3.STATE_ALIVE, bot=bot, **bclient)
+                client = self.clients.newClient(cid, state=b3.STATE_ALIVE, bot=bot, **self.userinfoAttributes(bclient))
                 
             self.debug("Client is now: %s" % client)
 
@@ -476,18 +474,7 @@ class Wop15Parser(AbstractParser):
         :param info: The infostring to be parsed.
         """
         # 3 n\Dr.Schraube\t\0\model\padman/padsoldier_red\hmodel\padman/padsoldier_red\c1\4\c2\1\hc\100\w\0\l\0...
-        player_id, info = info.split(' ', 1)
-
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-
-        data = dict()
-        for o in options:
-            data[o[0]] = o[1]
-
-        data['cid'] = player_id
+        data = self.splitUserInfo(info)
 
         if 'n' in data:
             data['name'] = data['n']
