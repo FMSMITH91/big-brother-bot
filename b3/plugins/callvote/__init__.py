@@ -215,8 +215,9 @@ class CallvotePlugin(b3.plugin.Plugin):
 
         # save the callvote in the storage
         # type and args come from the player's vote command: they are bound, never written into the query
-        self.console.storage.query(self.sql['q1'], (self.callvote['client'].id, self.callvote['type'],
-                                                    self.callvote['args'] or None, int(self.callvote['max_num']),
+        self.console.storage.query(self.sql['q1'], (self.callvote['client'].id,
+                                                    self.callvote['type'][:20],  # the size of the columns
+                                                    self.callvote['args'][:40] or None, int(self.callvote['max_num']),
                                                     int(self.callvote['num_yes']), int(self.callvote['num_no']),
                                                     int(self.callvote['time'])))
 

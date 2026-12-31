@@ -186,3 +186,16 @@ class Test_events(CallvoteTestCase):
         self.assertRegex(self.p.sql['q1'], r'INSERT INTO callvote \(client_id, type, ')
         self.assertNotIn('NULL', self.p.sql['q1'])
         self.assertNotRegex(self.p.sql['q2'], r'LIMIT \d+\s*,')
+
+    def test_long_vote_fits_the_table(self):
+        # GIVEN
+        self.init()
+        self.mike.connects("1")
+        self.bill.connects("2")
+        vote = 'g_bluewaverespawndelay ' + '1' * 50
+        # WHEN
+        self.console.parseLine('Callvote: 1 - "%s"' % vote)
+        self.console.parseLine('VotePassed: 2 - 0 - "%s"' % vote)
+        # THEN
+        row = self.console.storage.query('SELECT * FROM callvote').getRow()
+        self.assertEqual(('g_bluewaverespawndel', '1' * 40), (row['type'], row['data']))
