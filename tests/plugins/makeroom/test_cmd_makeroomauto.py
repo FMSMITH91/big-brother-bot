@@ -24,6 +24,7 @@
 
 from tests.plugins.makeroom import *
 import pytest
+from unittest.mock import Mock
 
 
 @pytest.fixture
@@ -70,3 +71,18 @@ def test_junk(plugin, superadmin):
     superadmin.says('!makeroomauto f00')
     assert ["expecting 'on' or 'off'"] == superadmin.message_history
 
+
+@pytest.mark.parametrize('automation', [
+    '',
+    '<settings name="automation"><set name="enabled">no</set><set name="total_slots">32</set></settings>',
+    '<settings name="automation"><set name="enabled">no</set><set name="total_slots">32</set>'
+    '<set name="min_free_slots">-1</set></settings>',
+])
+def test_on_without_slots_configured(console, superadmin, joe, automation):
+    p = plugin_maker_xml(console, """<configuration><settings name="commands">
+        <set name="makeroomauto-mrauto">20</set></settings>%s</configuration>""" % automation)
+    superadmin.connects(0)
+    superadmin.says('!makeroomauto on')
+    assert not p._automation_enabled
+    assert ['automation is not configured: set total_slots and min_free_slots in the plugin config file'] == superadmin.message_history
+    p.onClientAuth(Mock(client=joe))  # does not raise

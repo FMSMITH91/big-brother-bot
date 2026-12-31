@@ -28,8 +28,8 @@ __version__ = '2.31'
 import b3
 import b3.plugin
 import b3.events
+import calendar
 import time
-import datetime
 import requests
 import os
 import re
@@ -331,12 +331,13 @@ class JumperPlugin(b3.plugin.Plugin):
                   FROM jumpruns AS jr LEFT OUTER JOIN jumpways AS jw ON jr.way_id = jw.way_id
                   AND jr.mapname = jw.mapname WHERE jr.mapname = '%s' AND jr.way_id = '%d'
                   ORDER BY jr.way_time ASC LIMIT 3""",
-        'jr7': """INSERT INTO jumpruns VALUES (NULL, '%s', '%s', '%d', '%d', '%d', '%d', '%s')""",
+        'jr7': """INSERT INTO jumpruns (client_id, mapname, way_id, way_time, time_add, time_edit, demo)
+                  VALUES ('%s', '%s', '%d', '%d', '%d', '%d', '%s')""",
         'jr8': """UPDATE jumpruns SET way_time = '%d', time_edit = '%d', demo = '%s' WHERE client_id = '%s'
                   AND mapname = '%s' AND way_id = '%d'""",
         'jr9': """DELETE FROM jumpruns WHERE id = '%d'""",
         'jw1': """SELECT * FROM jumpways WHERE mapname = '%s' AND way_id = '%d'""",
-        'jw2': """INSERT INTO jumpways VALUES (NULL, '%s', '%d', '%s')""",
+        'jw2': """INSERT INTO jumpways (mapname, way_id, way_name) VALUES ('%s', '%d', '%s')""",
         'jw3': """UPDATE jumpways SET way_name = '%s' WHERE mapname = '%s' AND way_id = '%d'""",
     }
     
@@ -603,6 +604,13 @@ class JumperPlugin(b3.plugin.Plugin):
         return time.strftime("%a, %d %b %Y", time.gmtime(msec))
 
     @staticmethod
+    def getTimestamp(date):
+        """
+        Return the timestamp of a release date given by the UrTJumpers API ['2001-06-28']
+        """
+        return calendar.timegm(time.strptime(date, '%Y-%m-%d'))
+
+    @staticmethod
     def getTimeString(msec):
         """
         Return a time string given it's value expressed in milliseconds [H:mm:ss:ms]
@@ -628,7 +636,7 @@ class JumperPlugin(b3.plugin.Plugin):
         else:
             a = self._maps_data_from_api[mapname]['mapper']
             d = self._maps_data_from_api[mapname]['mdate']
-            t = int(datetime.datetime.strptime(d, '%Y-%m-%d').strftime('%s'))
+            t = self.getTimestamp(d)
 
             if a:
                 self.console.say('^7This map has been created by ^3%s ^7on ^3%s' % (a, self.getDateString(t)))
@@ -984,7 +992,7 @@ class JumperPlugin(b3.plugin.Plugin):
         a = self._maps_data_from_api[mp]['mapper']
         d = self._maps_data_from_api[mp]['mdate']
         j = self._maps_data_from_api[mp]['njump']
-        t = int(datetime.datetime.strptime(d, '%Y-%m-%d').strftime('%s'))
+        t = self.getTimestamp(d)
         l = int(self._maps_data_from_api[mp]['level'])
         w = int(self._maps_data_from_api[mp]['nway'])
 

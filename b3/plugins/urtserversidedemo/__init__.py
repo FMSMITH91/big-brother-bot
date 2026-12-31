@@ -375,12 +375,14 @@ class DemoManager(object):
     #   API for DemoStarters only
     #--------------------------------------------------------------------------------------------
 
-    def _done_callback(self, player_guid):
+    def _done_callback(self, starter):
         """
         callback used by DemoStarter objects to notify the manager they are done with their task
         """
-        if player_guid in self._demo_starters:
-            del self._demo_starters[player_guid]
+        guid = starter.client.guid
+        if self._demo_starters.get(guid) is starter:
+            # else a newer DemoStarter took its place: leave that one alone
+            del self._demo_starters[guid]
 
     def _start_autostop_timer(self, client, duration, admin=None):
         str_duration = minutesStr(duration/60.0)
@@ -433,7 +435,7 @@ class DemoStarter(Thread):
         self.duration = duration
         self._cancel_event = TEvent() # will be used to give up trying
         self._try_event = TEvent() # will be used to trigger another try
-        Thread.__init__(self, name="DemoStarter(%s)" % client.name)
+        Thread.__init__(self, name="DemoStarter(%s)" % client.name, daemon=True)  # must never keep B3 alive at shutdown
 
     #--------------------------------------------------------------------------------------------
     #   API
@@ -441,6 +443,8 @@ class DemoStarter(Thread):
 
     def run(self):
         while True:
+            # from here on, tick() and cancel() are remembered until the wait below
+            self._try_event.clear()
             if self._is_cancelled():
                 break
             if not self.plugin.working:
@@ -467,7 +471,7 @@ class DemoStarter(Thread):
             else:
                 raise AssertionError("unexpected state : %s" % state)
 
-        self.demo_manager._done_callback(self.client.guid)
+        self.demo_manager._done_callback(self)
         self.plugin.debug("%s: end" % self.name)
 
     def tick(self):
@@ -475,7 +479,6 @@ class DemoStarter(Thread):
         try again to start the demo
         """
         self._try_event.set()
-        self._try_event.clear()
 
     def cancel(self):
         """

@@ -40,6 +40,15 @@ __version__ = '1.35'
 
 class Iourt42Client(Client):
 
+    # how many times the server did not tell whether he has a Frozen Sand account (see FrozenSandAccounts.retryAuth)
+    accountUnknown = 0
+
+    # whether something hints at an account: the server may confirm it only some time after he joined
+    accountClaimed = False
+
+    # the answer about his account when he joined, used once
+    accountAnswer = None
+
     def auth_by_guid(self):
         """
         Authorize this client using his GUID.
@@ -100,87 +109,218 @@ class Iourt42Client(Client):
         The FSA is a worldwide identifier while the cl_guid only identify a player on a given game server.
         See http://forum.bigbrotherbot.net/urban-terror-4-2/urt-4-2-discussion/
         """
-        if not self.authed and self.guid and not self.authorizing:
-
-            self.authorizing = True
-
-            name = self.name
-            pbid = self.pbid
-            guid = self.guid
-            ip = self.ip
-
-            if not pbid and self.cid:
-                fsa_info = self.console.queryClientFrozenSandAccount(self.cid)
-                self.pbid = pbid = fsa_info.get('login', None)
-
-            self.console.verbose("Auth with %r", {'name': name, 'ip': ip, 'pbid': pbid, 'guid': guid})
-
-            # FSA will be found in pbid
-            if not self.pbid:
-                # auth with cl_guid only
-                try:
-                    in_storage = self.auth_by_guid()
-                    # fix up corrupted data due to bug #162
-                    if in_storage and in_storage.pbid == 'None':
-                        in_storage.pbid = None
-                except Exception as e:
-                    self.console.error("Auth by guid failed", exc_info=e)
-                    self.authorizing = False
-                    return False
-            else:
-                # auth with FSA
-                try:
-                    in_storage = self.auth_by_pbid()
-                except Exception as e:
-                    self.console.error("Auth by FSA failed", exc_info=e)
-                    self.authorizing = False
-                    return False
-
-                if not in_storage:
-                    # fallback on auth with cl_guid only
-                    try:
-                        in_storage = self.auth_by_guid()
-                    except Exception as e:
-                        self.console.error("Auth by guid failed (when no known FSA)", exc_info=e)
-                        self.authorizing = False
-                        return False
-
-            if in_storage:
-                self.lastVisit = self.timeEdit
-                self.console.bot("Client found in the storage @%s: welcome back %s [FSA: '%s']", self.id, self.name, self.pbid)
-            else:
-                self.console.bot("Client not found in the storage %s [FSA: '%s'], create new", str(self.guid), self.pbid)
-
-            self.connections = int(self.connections) + 1
-            self.name = name
-            self.ip = ip
-            if pbid:
-                self.pbid = pbid
-            self.save()
-            self.authed = True
-
-            self.console.debug("Client authorized: %s [@%s] [GUID: '%s'] [FSA: '%s']", self.name, self.id, self.guid, self.pbid)
-
-            # check for bans
-            if self.numBans > 0:
-                ban = self.lastBan
-                if ban:
-                    self.reBan(ban)
-                    self.authorizing = False
-                    return False
-
-            self.refreshLevel()
-            self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
-            self.authorizing = False
-            return self.authed
-        else:
+        if self.authed or not self.guid or self.authorizing:
             return False
+
+        self.authorizing = True
+        guid = self.guid
+        before = {k: getattr(self, k) for k in ('_id', '_guid', '_pbid', '_groupBits', '_connections')}
+        try:
+            return self._authorize()
+        except Exception as e:
+            # typically a database error: it tells nothing about who this player is, so he is neither authenticated
+            # nor stored as a new player. The parser tries again later (see Iourt41Parser.retryAuth)
+            self.console.error("Auth failed for client %s", guid, exc_info=e)
+            self.authed = False
+            for k, v in before.items():
+                setattr(self, k, v)
+            self.refreshLevel()
+            return False
+        finally:
+            self.authorizing = False
+
+    def _authorize(self):
+        """
+        Find this client in the storage (or create him) and check his bans.
+        :raise Exception: when the storage cannot be queried
+        """
+        name = self.name
+        pbid = self.pbid
+        guid = self.guid
+        ip = self.ip
+
+        if not pbid and self.cid:
+            fsa_info, self.accountAnswer = self.accountAnswer, None
+            if not fsa_info:
+                fsa_info = self.console.queryClientFrozenSandAccount(self.cid, self.exactName,
+                                                                     vars(self).get('cl_guid', guid))
+            self.pbid = pbid = fsa_info.get('login', None)
+            self.accountUnknown = 0 if pbid or ('login' in fsa_info and not self.accountClaimed) else 1
+
+        self.console.verbose("Auth with %r", {'name': name, 'ip': ip, 'pbid': pbid, 'guid': guid})
+
+        # FSA will be found in pbid
+        if not self.pbid:
+            # auth with cl_guid only
+            in_storage = self.auth_by_guid()
+            # fix up corrupted data due to bug #162
+            if in_storage and in_storage.pbid == 'None':
+                in_storage.pbid = None
+        else:
+            # auth with FSA, fallback on auth with cl_guid only
+            in_storage = self.auth_by_pbid() or self.auth_by_guid()
+
+        if in_storage:
+            self.lastVisit = self.timeEdit
+            self.console.bot("Client found in the storage @%s: welcome back %s [FSA: '%s']", self.id, self.name, self.pbid)
+        else:
+            self.console.bot("Client not found in the storage %s [FSA: '%s'], create new", str(self.guid), self.pbid)
+
+        self.connections = int(self.connections) + 1
+        self.name = name
+        self.ip = ip
+        if pbid:
+            self.pbid = pbid
+        self.save()
+        self.authed = True
+
+        self.console.debug("Client authorized: %s [@%s] [GUID: '%s'] [FSA: '%s']", self.name, self.id, self.guid, self.pbid)
+
+        # check for bans
+        if self.numBans > 0:
+            ban = self.lastBan
+            if ban:
+                self.reBan(ban)
+                return False
+
+        self.refreshLevel()
+        self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
+        return self.authed
+
+    def save(self, console=None):
+        """
+        Save the current client in the storage, unless nothing identifies him: such players would share one record.
+        """
+        if not self.guid:
+            return False
+        return Client.save(self, console)
 
     def __str__(self):
         return "Client42<@%s:%s|%s:\"%s\":%s>" % (self.id, self.guid, self.pbid, self.name, self.cid)
 
 
-class Iourt42Parser(Iourt41Parser):
+class FrozenSandAccounts(object):
+    """
+    What the UrT 4.2 and later parsers do with the Frozen Sand accounts.
+    """
+    _accountTries = 3
+    _accountsOfAll = {}  # {slot: answer} while the players who are already connected join, see pluginsStarted
+
+    # /rcon auth-whois replies patterns
+    # 'auth: id: 0 - name: ^7Courgette - login: courgette - notoriety: serious - level: -1  \n'
+    _re_authwhois = re.compile(r'^auth: id: (?P<cid>\d+) - '
+                               r'name: \^7(?P<name>.+) - '  # greedy: a name may contain ' - login: ...'
+                               r'login: (?P<login>\S*) - '
+                               r'notoriety: (?P<notoriety>.+?) - '
+                               r'level: (?P<level>-?\d+?)(?:\s+- (?P<extra>.*))?\s*$', re.MULTILINE)
+
+    def queryClientFrozenSandAccount(self, cid, name=None, cl_guid=None):
+        """
+        : auth-whois 0
+        auth: id: 0 - name: ^7laCourge - login:  - notoriety: 0 - level: 0  - ^7no account
+
+        : auth-whois 0
+        auth: id: 0 - name: ^7laCourge - login: courgette - notoriety: serious - level: -1
+
+        : auth-whois 3
+        Client 3 is not active.
+
+        SECURITY: the server answers for whoever is on the slot now, while the game log may be read later. To
+        authenticate a player give his name and cl_guid: an answer which is not about him is dropped. An account counts
+        only when the server shows his cl_guid on the slot between two equal answers. The name decides nothing there: the
+        game may have changed it. Without account the name must be his.
+        :return: The answer, {} when it is unknown whether the player has an account
+        """
+        early = self._accountsOfAll.pop(str(cid), None) if name is not None and self._accountsOfAll else None
+        if early:
+            # one query for all, sent before the dumpuser which gave the cl_guid: with an account only the second answer
+            # is missing
+            if not early['login']:
+                if self.sameName(early['name'], name):
+                    return early
+            elif cl_guid and self.queryClientFrozenSandAccount(cid).get('login') == early['login']:
+                return early
+
+        data = self.write('auth-whois %s' % cid)
+        if not data:
+            return dict()
+
+        if data == "Client %s is not active." % cid:
+            return dict()
+
+        m = self._re_authwhois.match(data)
+        if not m or m.group('cid') != str(cid):
+            return {}
+        info = m.groupdict()
+        if name is not None:
+            if info['login']:
+                if not self._isOnSlot(cid, cl_guid) or self.queryClientFrozenSandAccount(cid).get('login') != info['login']:
+                    self.debug('auth-whois %s: the slot is not (or no longer) used by this %r: ignored', cid, name)
+                    return {}
+            elif not self.sameName(info['name'], name):
+                self.debug('auth-whois %s answered for %r, not for %r: ignored', cid, info['name'], name)
+                return {}
+        return info
+
+    def retryAuth(self, client):
+        """
+        Also ask again for the account of a player when it was unknown as he joined.
+        """
+        super(FrozenSandAccounts, self).retryAuth(client)
+        tries = getattr(client, 'accountUnknown', 0)
+        if not client.authed or client.bot or client.hide or not 0 < tries <= self._accountTries:
+            return
+        now = self.time()
+        if now - max(client.timeAdd, getattr(client, '_lastAuthRetry', 0)) < self._authRetryDelay:
+            return
+        self._askAccount(client)
+
+    def _askAccount(self, client):
+        """
+        Ask the server for the account of an authenticated player.
+        """
+        client._lastAuthRetry = self.time()
+        cid = client.cid
+        cl_guid = vars(client).get('cl_guid', client.guid)
+        info = self.queryClientFrozenSandAccount(cid, client.exactName, cl_guid)
+        login = info.get('login')
+        if not login:
+            # final only when he has none and nothing hints at one
+            client.accountUnknown = client.accountUnknown + 1 if login is None or client.accountClaimed else 0
+            return
+        if login != client.pbid:
+            # the account decides who he is: let him join again
+            userinfo = self.queryClientUserInfoByCid(cid)
+            if not userinfo or self.splitUserInfo(userinfo).get('cl_guid') != cl_guid:
+                client.accountUnknown += 1
+                return
+            self.debug('%s has the account %s: authenticating him again', client.name, login)
+            team = client.team
+            client.disconnect()
+            self.OnClientuserinfo(None, userinfo)
+            joined = self.clients.getByCID(cid)
+            if joined:
+                joined.team = team
+        client.accountUnknown = 0
+
+    @staticmethod
+    def _accountMayExist(client):
+        """
+        Note a hint that this player has an account. It proves nothing, it only makes B3 ask the server again.
+        """
+        client.accountClaimed = True
+        client.accountUnknown = 1
+
+    def OnAccountvalidated(self, action, data, match=None):
+        # AccountValidated: 2 - louk - 6 - "basic"
+        client = self.getLineClient(data.split(' ', 1)[0], join=False)
+        if client and not client.bot:
+            self._accountMayExist(client)
+            if client.authed and self.time() - getattr(client, '_lastAuthRetry', 0) >= self._authRetryDelay:
+                self._askAccount(client)
+
+
+class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
    
     gameName = 'iourt42'
     spamcontrolPlugin = None
@@ -211,8 +351,9 @@ class Iourt42Parser(Iourt41Parser):
         'kill': 'smite %(cid)s',
     }
 
+    # plain spaces, not \s: see Iourt41Parser
     # remove the time off of the line
-    _lineClear = re.compile(r'^(?:[0-9:]+\s?)?')
+    _lineClear = re.compile(r'^(?:[0-9:]+ ?)?')
     _line_length = 90
 
     _lineFormats = (
@@ -238,134 +379,134 @@ class Iourt42Parser(Iourt41Parser):
 
         # FlagCaptureTime: 0: 1234567890
         # FlagCaptureTime: 1: 1125480101
-        re.compile(r'^(?P<action>FlagCaptureTime):\s(?P<cid>[0-9]+):\s(?P<captime>[0-9]+)$', re.IGNORECASE),
+        re.compile(r'^(?P<action>FlagCaptureTime): (?P<cid>[0-9]+): (?P<captime>[0-9]+)$', re.IGNORECASE),
 
         # 13:34 ClientJumpRunStarted: 0 - way: 1
         # 13:34 ClientJumpRunStarted: 0 - way: 1 - attempt: 1 of 5
-        re.compile(r'^(?P<action>ClientJumpRunStarted):\s'
-                   r'(?P<cid>\d+)\s-\s'
-                   r'(?P<data>way:\s'
+        re.compile(r'^(?P<action>ClientJumpRunStarted): '
+                   r'(?P<cid>\d+) - '
+                   r'(?P<data>way: '
                    r'(?P<way_id>\d+)'
-                   r'(?:\s-\sattempt:\s'
-                   r'(?P<attempt_num>\d+)\sof\s'
+                   r'(?: - attempt: '
+                   r'(?P<attempt_num>\d+) of '
                    r'(?P<attempt_max>\d+))?)$', re.IGNORECASE),
 
         # 13:34 ClientJumpRunStopped: 0 - way: 1 - time: 12345
         # 13:34 ClientJumpRunStopped: 0 - way: 1 - time: 12345 - attempt: 1 of 5
-        re.compile(r'^(?P<action>ClientJumpRunStopped):\s'
-                   r'(?P<cid>\d+)\s-\s'
-                   r'(?P<data>way:\s'
+        re.compile(r'^(?P<action>ClientJumpRunStopped): '
+                   r'(?P<cid>\d+) - '
+                   r'(?P<data>way: '
                    r'(?P<way_id>\d+)'
-                   r'\s-\stime:\s'
+                   r' - time: '
                    r'(?P<way_time>\d+)'
-                   r'(?:\s-\sattempt:\s'
-                   r'(?P<attempt_num>\d+)\sof\s'
+                   r'(?: - attempt: '
+                   r'(?P<attempt_num>\d+) of '
                    r'(?P<attempt_max>\d+'
                    r'))?)$', re.IGNORECASE),
 
         # 13:34 ClientJumpRunCanceled: 0 - way: 1
         # 13:34 ClientJumpRunCanceled: 0 - way: 1 - attempt: 1 of 5
-        re.compile(r'^(?P<action>ClientJumpRunCanceled):\s'
-                   r'(?P<cid>\d+)\s-\s'
-                   r'(?P<data>way:\s'
+        re.compile(r'^(?P<action>ClientJumpRunCanceled): '
+                   r'(?P<cid>\d+) - '
+                   r'(?P<data>way: '
                    r'(?P<way_id>\d+)'
-                   r'(?:\s-\sattempt:\s'
-                   r'(?P<attempt_num>\d+)\sof\s'
+                   r'(?: - attempt: '
+                   r'(?P<attempt_num>\d+) of '
                    r'(?P<attempt_max>\d+))?)$', re.IGNORECASE),
 
         # 13:34 ClientSavePosition: 0 - 335.384887 - 67.469154 - -23.875000
         # 13:34 ClientLoadPosition: 0 - 335.384887 - 67.469154 - -23.875000
-        re.compile(r'^(?P<action>Client(Save|Load)Position):\s'
-                   r'(?P<cid>\d+)\s-\s'
+        re.compile(r'^(?P<action>Client(Save|Load)Position): '
+                   r'(?P<cid>\d+) - '
                    r'(?P<data>'
-                   r'(?P<x>-?\d+(?:\.\d+)?)\s-\s'
-                   r'(?P<y>-?\d+(?:\.\d+)?)\s-\s'
+                   r'(?P<x>-?\d+(?:\.\d+)?) - '
+                   r'(?P<y>-?\d+(?:\.\d+)?) - '
                    r'(?P<z>-?\d+(?:\.\d+)?))$', re.IGNORECASE),
 
         # 13:34 ClientGoto: 0 - 1 - 335.384887 - 67.469154 - -23.875000
-        re.compile(r'^(?P<action>ClientGoto):\s'
-                   r'(?P<cid>\d+)\s-\s'
-                   r'(?P<tcid>\d+)\s-\s'
+        re.compile(r'^(?P<action>ClientGoto): '
+                   r'(?P<cid>\d+) - '
+                   r'(?P<tcid>\d+) - '
                    r'(?P<data>'
-                   r'(?P<x>-?\d+(?:\.\d+)?)\s-\s'
-                   r'(?P<y>-?\d+(?:\.\d+)?)\s-\s'
+                   r'(?P<x>-?\d+(?:\.\d+)?) - '
+                   r'(?P<y>-?\d+(?:\.\d+)?) - '
                    r'(?P<z>-?\d+(?:\.\d+)?))$', re.IGNORECASE),
 
         # ClientSpawn: 0
         # ClientMelted: 1
-        re.compile(r'^(?P<action>Client(Melted|Spawn)):\s(?P<cid>[0-9]+)$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Client(Melted|Spawn)): (?P<cid>[0-9]+)$', re.IGNORECASE),
 
         # Generated with ioUrbanTerror v4.1:
         # Hit: 12 7 1 19: BSTHanzo[FR] hit ercan in the Helmet
         # Hit: 13 10 0 8: Grover hit jacobdk92 in the Head
-        re.compile(r'^(?P<action>Hit):\s'
+        re.compile(r'^(?P<action>Hit): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<hitloc>[0-9]+)\s'
-                   r'(?P<aweap>[0-9]+):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<hitloc>[0-9]+) '
+                   r'(?P<aweap>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 6:37 Kill: 0 1 16: XLR8or killed =lvl1=Cheetah by UT_MOD_SPAS
         # 2:56 Kill: 14 4 21: Qst killed Leftovercrack by UT_MOD_PSG1
         # 6:37 Freeze: 0 1 16: Fenix froze Biddle by UT_MOD_SPAS
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<aweap>[0-9]+):\s+'
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<aweap>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # ThawOutStarted: 0 1: Fenix started thawing out Biddle
         # ThawOutFinished: 0 1: Fenix thawed out Biddle
-        re.compile(r'^(?P<action>ThawOut(Started|Finished)):\s'
+        re.compile(r'^(?P<action>ThawOut(Started|Finished)): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<tcid>[0-9]+):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<tcid>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # Processing chats and tell events...
         # 5:39 saytell: 15 16 repelSteeltje: nno
         # 5:39 saytell: 15 15 repelSteeltje: nno
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>saytell): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<name>.+?):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<name>.+?): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # SGT: fix issue with onSay when something like this come and the match could'nt find the name group
         # say: 7 -crespino-:
         # say: 6 ^5Marcel ^2[^6CZARMY^2]: !help
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<name>[^ ]+):\s*'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<name>[^ ]+): *'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 15:42 Flag Return: RED
         # 15:42 Flag Return: BLUE
-        re.compile(r'^(?P<action>Flag Return):\s(?P<data>(?P<color>.+))$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Flag Return): (?P<data>(?P<color>.+))$', re.IGNORECASE),
 
         # Bombmode actions:
         # 3:06 Bombholder is 2
-        re.compile(r'^(?P<action>Bombholder)(?P<data>\sis\s(?P<cid>[0-9]))$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Bombholder)(?P<data> is (?P<cid>[0-9]))$', re.IGNORECASE),
 
         # was planted, was defused, was tossed, has been collected (doh, how gramatically correct!)
         # 2:13 Bomb was tossed by 2
         # 2:32 Bomb was planted by 2
         # 3:01 Bomb was defused by 3!
         # 2:17 Bomb has been collected by 2
-        re.compile(r'^(?P<action>Bomb)\s'
-                   r'(?P<data>(was|has been)\s'
-                   r'(?P<subaction>[a-z]+)\sby\s'
+        re.compile(r'^(?P<action>Bomb) '
+                   r'(?P<data>(was|has been) '
+                   r'(?P<subaction>[a-z]+) by '
                    r'(?P<cid>[0-9]+).*)$', re.IGNORECASE),
 
         # 17:24 Pop!
         re.compile(r'^(?P<action>Pop)!$', re.IGNORECASE),
 
         # Falling thru? Item stuff and so forth
-        re.compile(r'^(?P<action>[a-z]+):\s(?P<data>.*)$', re.IGNORECASE),
+        re.compile(r'^(?P<action>[a-z]+): (?P<data>.*)$', re.IGNORECASE),
 
         # Shutdowngame and Warmup... the one word lines
         re.compile(r'^(?P<action>[a-z]+):$', re.IGNORECASE)
@@ -402,14 +543,6 @@ class Iourt42Parser(Iourt41Parser):
                                 r'(?P<team>RED|BLUE|SPECTATOR|FREE) '
                                 r'k:(?P<kill>[0-9]+) d:(?P<death>[0-9]+) ping:(?P<ping>[0-9]+|CNCT|ZMBI)( '
                                 r'(?P<ip>[0-9.]+):(?P<port>[0-9-]+))?$', re.IGNORECASE)
-
-    # /rcon auth-whois replies patterns
-    # 'auth: id: 0 - name: ^7Courgette - login: courgette - notoriety: serious - level: -1  \n'
-    _re_authwhois = re.compile(r'^auth: id: (?P<cid>\d+) - '
-                               r'name: \^7(?P<name>.+?) - '
-                               r'login: (?P<login>.*?) - '
-                               r'notoriety: (?P<notoriety>.+?) - '
-                               r'level: (?P<level>-?\d+?)(?:\s+- (?P<extra>.*))?\s*$', re.MULTILINE)
 
     ## kill modes
     MOD_WATER = '1'
@@ -574,11 +707,17 @@ class Iourt42Parser(Iourt41Parser):
 
     def pluginsStarted(self):
         """
-        Called when all plugins are started.
+        Called when all plugins are started, and when B3 reads the log again after a pause.
         """
         self.spamcontrolPlugin = self.getPlugin("spamcontrol")
         if self.spamcontrolPlugin:
             self.patch_spamcontrolPlugin()
+        # authenticate the players who are already connected and get their teams
+        self._accountsOfAll = self.queryAllFrozenSandAccount()
+        try:
+            Iourt41Parser.pluginsStarted(self)
+        finally:
+            self._accountsOfAll = {}
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -681,12 +820,14 @@ class Iourt42Parser(Iourt41Parser):
         # 0 \gear\GMIORAA\team\blue\skill\5.000000\characterfile\bots/ut_chicken_c.c\color\4\sex\male\race\2\snaps\20\..
         bclient = self.parseUserInfo(data)
         bot = False
-        if not 'cl_guid' in bclient and 'skill' in bclient:
+        if self.isBotUserinfo(bclient):
             # must be a bot connecting
             self.bot('Bot connecting!')
             bclient['ip'] = '0.0.0.0'
             bclient['cl_guid'] = 'BOT' + str(bclient['cid'])
             bot = True
+        else:
+            self._checkClGuid(bclient)
 
         if 'name' in bclient:
             # remove spaces from name
@@ -703,10 +844,16 @@ class Iourt42Parser(Iourt41Parser):
             bclient['team'] = self.getTeam(bclient['team'])
 
         self.verbose('Parsed user info: %s' % bclient)
+        self._noteLogPlayer(action, bclient)
 
         if bclient:
 
             client = self.clients.getByCID(bclient['cid'])
+            if client and self._isCutAnswer(action, client, bclient):
+                self.debug('slot %s: ignoring an incomplete answer about %s', bclient['cid'], client.name)
+                return None
+            if client and self._disconnectReplacedClient(client, bclient, bot):
+                client = None
 
             if client:
                 # update existing client
@@ -714,6 +861,9 @@ class Iourt42Parser(Iourt41Parser):
                     if hasattr(client, 'gear') and k == 'gear' and client.gear != v:
                         self.queueEvent(b3.events.Event(self.getEventID('EVT_CLIENT_GEAR_CHANGE'), v, client))
                 self.updateClientFromUserinfo(client, bclient)
+                if bclient.get('authl') and not client.accountClaimed:
+                    self._accountMayExist(client)
+                self.retryAuth(client)
             else:
                 # make a new client
                 if 'cl_guid' in bclient:
@@ -721,13 +871,11 @@ class Iourt42Parser(Iourt41Parser):
                 else:
                     guid = 'unknown'
 
-                if 'authl' in bclient:
-                    # authl contains FSA since UrT 4.2.022
-                    fsa = bclient['authl']
-                else:
-                    # query FrozenSand Account
-                    auth_info = self.queryClientFrozenSandAccount(bclient['cid'])
-                    fsa = auth_info.get('login', None)
+                # the Frozen Sand account decides who the player is: only the server's answer counts, never the 'authl'
+                # key of the userinfo, which the player can write himself. That key is only a reason to ask again
+                auth_info = self.queryClientFrozenSandAccount(bclient['cid'], bclient.get('name', ''),
+                                                              bclient.get('cl_guid'))
+                fsa = auth_info.get('login', None)
 
                 # v1.0.17 - mindriot - 02-Nov-2008
                 if 'name' not in bclient:
@@ -763,23 +911,22 @@ class Iourt42Parser(Iourt41Parser):
                             bclient['ip'] = ''
                             self.warning("Failed to get client %s ip address" % bclient['cid'], err)
 
-                nguid = ''
                 # override the guid... use ip's only if self.console.IpsOnly is set True.
                 if self.IpsOnly:
-                    nguid = bclient['ip']
+                    guid = bclient['ip']
+                elif guid == 'unknown':
+                    # nothing tells this player from another one: his address may be shared, and anybody could send it as
+                    # cl_guid. He is a guest who is not stored (see Iourt42Client.save)
+                    guid = ''
                 # replace last part of the guid with two segments of the ip
                 elif self.IpCombi:
                     i = bclient['ip'].split('.')
                     d = len(i[0]) + len(i[1])
-                    nguid = guid[:-d] + i[0] + i[1]
-                # Quake clients don't have a cl_guid, we'll use ip instead
-                elif guid == 'unknown':
-                    nguid = bclient['ip']
+                    guid = guid[:-d] + i[0] + i[1]
 
-                if nguid != '':
-                    guid = nguid
-
-                self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'], bot=bot, guid=guid, pbid=fsa)
+                self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'], bot=bot, guid=guid, pbid=fsa,
+                                       cl_guid=bclient.get('cl_guid'), joinTime=self.time(),
+                                       accountClaimed=bool(bclient.get('authl')), accountAnswer=auth_info)
 
         return None
 
@@ -825,7 +972,7 @@ class Iourt42Parser(Iourt41Parser):
         msg_id = match.group('msg_id')
         location = match.group('location')
         text = match.group('text')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -835,7 +982,7 @@ class Iourt42Parser(Iourt41Parser):
     def OnCallvote(self, action, data, match=None):
         cid = match.group('cid')
         vote_string = match.group('vote_string')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -844,7 +991,7 @@ class Iourt42Parser(Iourt41Parser):
     def OnVote(self, action, data, match=None):
         cid = match.group('cid')
         value = match.group('value')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -867,7 +1014,7 @@ class Iourt42Parser(Iourt41Parser):
         # FlagCaptureTime: 1: 1125480101
         cid = match.group('cid')
         captime = int(match.group('captime'))
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -878,7 +1025,7 @@ class Iourt42Parser(Iourt41Parser):
         way_id = match.group('way_id')
         attempt_num = match.group('attempt_num')
         attempt_max = match.group('attempt_max')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -892,7 +1039,7 @@ class Iourt42Parser(Iourt41Parser):
         way_time = match.group('way_time')
         attempt_num = match.group('attempt_num')
         attempt_max = match.group('attempt_max')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -906,7 +1053,7 @@ class Iourt42Parser(Iourt41Parser):
         way_id = match.group('way_id')
         attempt_num = match.group('attempt_num')
         attempt_max = match.group('attempt_max')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -917,7 +1064,7 @@ class Iourt42Parser(Iourt41Parser):
     def OnClientsaveposition(self, action, data, match=None):
         cid = match.group('cid')
         position = float(match.group('x')), float(match.group('y')), float(match.group('z'))
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -926,7 +1073,7 @@ class Iourt42Parser(Iourt41Parser):
     def OnClientloadposition(self, action, data, match=None):
         cid = match.group('cid')
         position = float(match.group('x')), float(match.group('y')), float(match.group('z'))
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -936,12 +1083,12 @@ class Iourt42Parser(Iourt41Parser):
         cid = match.group('cid')
         tcid = match.group('tcid')
         position = float(match.group('x')), float(match.group('y')), float(match.group('z'))
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
         
-        target = self.getByCidOrJoinPlayer(tcid)
+        target = self.getLineClient(tcid)
         if not target:
             self.debug('No target client found')
             return None
@@ -951,7 +1098,7 @@ class Iourt42Parser(Iourt41Parser):
     def OnClientspawn(self, action, data, match=None):
         # ClientSpawn: 0
         cid = match.group('cid')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -962,7 +1109,7 @@ class Iourt42Parser(Iourt41Parser):
     def OnClientmelted(self, action, data, match=None):
         # ClientMelted: 0
         cid = match.group('cid')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -979,7 +1126,7 @@ class Iourt42Parser(Iourt41Parser):
         if data in ('Blue', 'Red'):
             return self.getEvent('EVT_SURVIVOR_WIN', data=data)
         else:
-            client = self.getByCidOrJoinPlayer(data)
+            client = self.getLineClient(data)
             if not client:
                 self.debug('No client found')
                 return None
@@ -987,12 +1134,12 @@ class Iourt42Parser(Iourt41Parser):
 
     def OnFreeze(self, action, data, match=None):
         # 6:37 Freeze: 0 1 16: Fenix froze Biddle by UT_MOD_SPAS
-        victim = self.getByCidOrJoinPlayer(match.group('cid'))
+        victim = self.getLineClient(match.group('cid'))
         if not victim:
             self.debug('No victim')
             return None
 
-        attacker = self.getByCidOrJoinPlayer(match.group('acid'))
+        attacker = self.getLineClient(match.group('acid'))
         if not attacker:
             self.debug('No attacker')
             return None
@@ -1007,12 +1154,12 @@ class Iourt42Parser(Iourt41Parser):
 
     def OnThawoutstarted(self, action, data, match=None):
         # ThawOutStarted: 0 1: Fenix started thawing out Biddle
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
+        client = self.getLineClient(match.group('cid'))
         if not client:
             self.debug('No client')
             return None
 
-        target = self.getByCidOrJoinPlayer(match.group('tcid'))
+        target = self.getLineClient(match.group('tcid'))
         if not target:
             self.debug('No target')
             return None
@@ -1021,12 +1168,12 @@ class Iourt42Parser(Iourt41Parser):
 
     def OnThawoutfinished(self, action, data, match=None):
         # ThawOutFinished: 0 1: Fenix thawed out Biddle
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
+        client = self.getLineClient(match.group('cid'))
         if not client:
             self.debug('No client')
             return None
 
-        target = self.getByCidOrJoinPlayer(match.group('tcid'))
+        target = self.getLineClient(match.group('tcid'))
         if not target:
             self.debug('No target')
             return None
@@ -1224,30 +1371,6 @@ class Iourt42Parser(Iourt41Parser):
     #                                                                                                                  #
     ####################################################################################################################
 
-    def queryClientFrozenSandAccount(self, cid):
-        """
-        : auth-whois 0
-        auth: id: 0 - name: ^7laCourge - login:  - notoriety: 0 - level: 0  - ^7no account
-
-        : auth-whois 0
-        auth: id: 0 - name: ^7laCourge - login: courgette - notoriety: serious - level: -1
-
-        : auth-whois 3
-        Client 3 is not active.
-        """
-        data = self.write('auth-whois %s' % cid)
-        if not data:
-            return dict()
-
-        if data == "Client %s is not active." % cid:
-            return dict()
-
-        m = self._re_authwhois.match(data)
-        if m:
-            return m.groupdict()
-        else:
-            return {}
-
     def queryAllFrozenSandAccount(self, max_retries=None):
         """
         Query the accounts of all the online clients.
@@ -1319,6 +1442,10 @@ class Iourt42Parser(Iourt41Parser):
         """
         This method alters the Spamcontrol plugin after it started to make it aware of RADIO spam.
         """
+        if 'onRadio' in vars(self.spamcontrolPlugin):
+            # already done: a second handler would count each radio message twice
+            return
+
         self.info("Patching spamcontrol plugin...")
 
         def onRadio(this, event):

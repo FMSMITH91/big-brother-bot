@@ -180,7 +180,8 @@ class SpawnkillPlugin(b3.plugin.Plugin):
         client = event.client
         target = event.target
 
-        if client.maxLevel < self.settings['kill']['maxlevel'] and target.isvar(self, 'spawntime'):
+        if client.maxLevel < self.settings['kill']['maxlevel'] and target.isvar(self, 'spawntime') and \
+                self.console.time() - target.var(self, 'spawntime').toInt() < self.settings['kill']['delay']:
             ## EVENT: produce an event so other plugins can perform other actions
             self.console.queueEvent(self.console.getEvent('EVT_CLIENT_SPAWNKILL_TEAM', client=client, target=target))
 

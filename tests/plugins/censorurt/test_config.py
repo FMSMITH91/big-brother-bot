@@ -24,6 +24,8 @@
 
 import b3
 
+from unittest.mock import Mock
+
 from tests.plugins.censorurt import CensorurtTestCase
 
 
@@ -431,3 +433,14 @@ class Test_messages(CensorurtTestCase):
             </configuration>
         """)
         self.assertEqual("Foo blahblah 5.", self.getMessage())
+
+
+class Test_penalty_data(CensorurtTestCase):
+
+    def test_offending_text_is_kept_without_mute(self):
+        self.p._mute = self.p._slap = False
+        self.p._adminPlugin = Mock()
+        penalty = Mock(type='warning', reason='bad language', keyword='cuss', duration=5)
+        self.p.penalizeClient(penalty, self.joe, 'the bad words')
+        self.p._adminPlugin.penalizeClient.assert_called_once_with('warning', self.joe, 'bad language', 'cuss', 5, None,
+                                                                   'the bad words')

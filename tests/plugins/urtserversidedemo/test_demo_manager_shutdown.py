@@ -22,6 +22,7 @@
 #                                                                     #
 # ################################################################### #
 
+from queue import Queue
 from unittest.mock import Mock
 from tests.plugins.urtserversidedemo import PluginTestCase
 from b3.fake import FakeClient
@@ -61,3 +62,56 @@ startserverdemo = 20
             self.assertTrue(timer.daemon)
         finally:
             timer.cancel()
+
+
+class Test_demo_starter(PluginTestCase):
+
+    def setUp(self):
+        PluginTestCase.setUp(self)
+        self.p.onStartup()
+        self.joe = FakeClient(self.console, name="Joe", guid="01230123012301230123", groupBits=1)
+        self.joe.connects('1')
+        self.manager = self.p.demo_manager
+        self.playing = False
+        self.asked = Queue()
+        self.p.start_recording_player = self.start_recording_player
+
+    def start_recording_player(self, *_):
+        self.asked.put(True)
+        return 'startserverdemo: recording Joe to serverdemos/x.urtdemo' if self.playing else 'client 1 is not active'
+
+    def test_second_request_while_the_player_is_not_active(self):
+        # GIVEN two requests, the first one being replaced
+        self.manager.take_demo(self.joe)
+        first = self.manager._demo_starters[self.joe.guid]
+        self.asked.get(timeout=2)
+        self.manager.take_demo(self.joe)
+        second = self.manager._demo_starters[self.joe.guid]
+        self.asked.get(timeout=2)
+        first.join(2)
+        self.assertFalse(first.is_alive())
+        # WHEN the player joins
+        self.playing = True
+        self.manager.on_player_join(self.joe)
+        # THEN the demo is started
+        second.join(2)
+        self.assertFalse(second.is_alive())
+        self.assertDictEqual({}, self.manager._demo_starters)
+
+    def test_cancelled_while_asking_the_server(self):
+        # GIVEN
+        self.manager.take_demo(self.joe)
+        starter = self.manager._demo_starters[self.joe.guid]
+        self.assertTrue(starter.daemon)
+        self.asked.get(timeout=2)
+        original = self.p.start_recording_player
+
+        def disconnect_meanwhile(*args):
+            starter.cancel()
+            return original(*args)
+        self.p.start_recording_player = disconnect_meanwhile
+        # WHEN
+        self.manager.on_player_join(self.joe)
+        # THEN
+        starter.join(2)
+        self.assertFalse(starter.is_alive())

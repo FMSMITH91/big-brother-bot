@@ -51,6 +51,17 @@ class Iourt41Parser(AbstractParser):
     _maplist = None
     _empty_name_default = 'EmptyNameDefault'
 
+    # sync() returns {} only when the server said that nobody is there, None when it did not answer
+    emptySyncIsReliable = True
+
+    _authRetryDelay = 10  # seconds
+    _chatQueryDelay = 5  # seconds between two rcon queries caused by the chat lines of a slot
+
+    _logPlayerRecovery = 60  # seconds, see _recoverLogPlayer
+
+    # the only cl_guid the game writes: an MD5 sum. A player can send anything, like the address of someone else
+    _reClGuid = re.compile(r'[0-9A-F]{32}', re.IGNORECASE)
+
     _commands = {
         'ban': 'addip %(cid)s',
         'banByIp': 'addip %(ip)s',
@@ -73,38 +84,39 @@ class Iourt41Parser(AbstractParser):
         #'shutdowngame' : b3.events.EVT_GAME_ROUND_END
     }
 
+    # The game writes plain spaces. A name may contain other blanks (tab, 0x1f, 0xa0...), which \s would take for one.
     # remove the time off of the line
-    _lineClear = re.compile(r'^(?:[0-9:]+\s?)?')
+    _lineClear = re.compile(r'^(?:[0-9:]+ ?)?')
 
     _lineFormats = (
         # Generated with ioUrbanTerror v4.1:
         # Hit: 12 7 1 19: BSTHanzo[FR] hit ercan in the Helmet
         # Hit: 13 10 0 8: Grover hit jacobdk92 in the Head
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<hitloc>[0-9]+)\s'
-                   r'(?P<aweap>[0-9]+):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<hitloc>[0-9]+) '
+                   r'(?P<aweap>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 6:37 Kill: 0 1 16: XLR8or killed =lvl1=Cheetah by UT_MOD_SPAS
         # 2:56 Kill: 14 4 21: Qst killed Leftovercrack by UT_MOD_PSG1
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>('
-                   r'?P<acid>[0-9]+)\s'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<aweap>[0-9]+):\s+'
+                   r'?P<acid>[0-9]+) '
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<aweap>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # Processing chats and tell events...
         # 5:39 saytell: 15 16 repelSteeltje: nno
         # 5:39 saytell: 15 15 repelSteeltje: nno
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>saytell): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<name>[^ ]+):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<name>[^ ]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 3:53 say: 8 denzel: lol
@@ -113,35 +125,35 @@ class Iourt41Parser(AbstractParser):
         # 16:33 Flag: 2 0: team_CTF_redflag
         # SGT: fix issue with on_say when something like this come and the match could'nt find the name group
         # say: 7 -crespino-:
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<name>[^ ]+):\s*'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<name>[^ ]+): *'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 15:42 Flag Return: RED
         # 15:42 Flag Return: BLUE
-        re.compile(r'^(?P<action>Flag Return):\s(?P<data>(?P<color>.+))$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Flag Return): (?P<data>(?P<color>.+))$', re.IGNORECASE),
 
         # Bombmode actions:
         # 3:06 Bombholder is 2
-        re.compile(r'^(?P<action>Bombholder)(?P<data>\sis\s(?P<cid>[0-9]))$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Bombholder)(?P<data> is (?P<cid>[0-9]))$', re.IGNORECASE),
 
         # was planted, was defused, was tossed, has been collected (doh, how gramatically correct!)
         # 2:13 Bomb was tossed by 2
         # 2:32 Bomb was planted by 2
         # 3:01 Bomb was defused by 3!
         # 2:17 Bomb has been collected by 2
-        re.compile(r'^(?P<action>Bomb)\s'
-                   r'(?P<data>(was|has been)\s'
-                   r'(?P<subaction>[a-z]+)\sby\s'
+        re.compile(r'^(?P<action>Bomb) '
+                   r'(?P<data>(was|has been) '
+                   r'(?P<subaction>[a-z]+) by '
                    r'(?P<cid>[0-9]+).*)$', re.IGNORECASE),
 
         #17:24 Pop!
         re.compile(r'^(?P<action>Pop)!$', re.IGNORECASE),
 
         # Falling thru Item stuff and so forth
-        re.compile(r'^(?P<action>[a-z]+):\s(?P<data>.*)$', re.IGNORECASE),
+        re.compile(r'^(?P<action>[a-z]+): (?P<data>.*)$', re.IGNORECASE),
 
         # Shutdowngame and Warmup... the one word lines
         re.compile(r'^(?P<action>[a-z]+):$', re.IGNORECASE)
@@ -161,6 +173,8 @@ class Iourt41Parser(AbstractParser):
                             r'(?P<ip>[0-9.]+):(?P<port>[0-9-]+)\s+'
                             r'(?P<qport>[0-9]+)\s+'
                             r'(?P<rate>[0-9]+)$', re.IGNORECASE)
+
+    _reStatusHeader = re.compile(r'^\s*num\s+score\s+ping\s', re.MULTILINE)
 
     _reColor = re.compile(r'(\^\d)')
 
@@ -296,6 +310,12 @@ class Iourt41Parser(AbstractParser):
     #                                                                                                                  #
     ####################################################################################################################
 
+    def __new__(cls, *args, **kwargs):
+        self = AbstractParser.__new__(cls)
+        self._chatQueries = {}  # {slot: time of the last rcon query caused by a chat line}
+        self._logPlayers = {}  # {slot: who is there according to the lines read so far}, see _noteLogPlayer
+        return self
+
     def startup(self):
         """
         Called after the parser is created before run().
@@ -385,12 +405,52 @@ class Iourt41Parser(AbstractParser):
                     self.debug('Fixing client team for %s : %s is now %s' % (client.name, client.team, newteam))
                     setattr(client, 'team', newteam)
             
+    def _disconnectReplacedClient(self, client, bclient, bot):
+        """
+        Forget this client when the userinfo of his slot is the one of another player: he left without a
+        ClientDisconnect line (server crash or restart, log not read for a while). The new player must be authenticated,
+        not given the previous player's identity.
+        :param client: The client known on the slot
+        :param bclient: The parsed userinfo (ip without port)
+        :param bot: Whether it is the userinfo of a bot
+        :return: True when the client was disconnected
+        """
+        cl_guid, ip = bclient.get('cl_guid'), bclient.get('ip')
+        if not cl_guid and not ip:
+            # the server writes the address of every player: this line is incomplete and tells nothing
+            return False
+        # cl_guid as the player sent it when he joined. client.guid may differ (IpsOnly, Frozen Sand account)
+        known = vars(client).get('cl_guid', client.guid)
+        if bool(client.bot) == bot and (cl_guid == known if cl_guid or known else ip == client.ip):
+            return False
+        self.debug('slot %s is now used by another player: disconnecting %s', client.cid, client.name)
+        client.disconnect()
+        return True
+
+    def _isCutAnswer(self, action, client, bclient):
+        """
+        Tell whether a userinfo which rcon gave for the slot of this client has lost its end: the cl_guid is missing, but
+        the address is his. The game log has complete lines: there he would be another player.
+        """
+        return not action and not client.bot and not bclient.get('cl_guid') and bool(vars(client).get('cl_guid')) \
+            and bool(client.ip) and bclient.get('ip') == client.ip
+
+    def _isOnSlot(self, cid, cl_guid):
+        """
+        Tell whether the server confirms that the player with this cl_guid is on the slot now.
+        """
+        userinfo = self.queryClientUserInfoByCid(cid) if cl_guid else None
+        return bool(userinfo) and self.splitUserInfo(userinfo).get('cl_guid') == cl_guid
+
     def unpause(self):
         """
         Unpause B3 log parsing.
         """
-        self.pluginsStarted()  # so we get teams refreshed
+        # the lines written during the pause are not read
+        self._logPlayers.clear()
+        # drop the players who left before refreshing the others
         self.clients.sync()
+        self.pluginsStarted()  # so we get teams refreshed
         b3.parser.Parser.unpause(self)
 
     ####################################################################################################################
@@ -446,9 +506,71 @@ class Iourt41Parser(AbstractParser):
     def OnClientbegin(self, action, data, match=None):
         # we get user info in two parts:
         # 19:42.36 ClientBegin: 4
-        client = self.getByCidOrJoinPlayer(data)
+        client = self.getLineClient(data)
         if client:
             return b3.events.Event(self.getEventID('EVT_CLIENT_JOIN'), data=data, client=client)
+
+    @staticmethod
+    def isBotUserinfo(bclient):
+        """
+        Tell whether a parsed userinfo is the one of a bot. The server adds the address of every real player to his
+        userinfo, so a player cannot pass for a bot by sending the keys a bot has.
+        """
+        return 'cl_guid' not in bclient and 'skill' in bclient and \
+            bclient.get('ip', '').split(':')[0] in ('', 'bot', '0.0.0.0')
+
+    def _checkClGuid(self, bclient):
+        """
+        Drop the cl_guid of a parsed userinfo (of a player, not a bot) unless it is one the game makes.
+        """
+        if 'cl_guid' in bclient and not self._reClGuid.fullmatch(bclient['cl_guid']):
+            self.warning('slot %s: ignoring an invalid cl_guid: %r', bclient['cid'], bclient['cl_guid'])
+            del bclient['cl_guid']
+
+    def _noteLogPlayer(self, action, bclient):
+        """
+        Remember who is on a slot according to the game log. The clients may be ahead of it: rcon answers tell who is
+        there now, while lines of the previous player are still to be read.
+        :param action: The action of the log line, None when the userinfo comes from rcon
+        """
+        player = bclient.get('cl_guid') or bclient.get('ip')
+        if action and player:
+            self._logPlayers[bclient['cid']] = player
+
+    def _isLogPlayer(self, client):
+        """
+        Tell whether the lines read now may be about this client: the log did not show another player on his slot.
+        """
+        player = self._logPlayers.get(client.cid)
+        return player is None or player == (vars(client).get('cl_guid', client.guid) or client.ip)
+
+    def _recoverLogPlayer(self, client):
+        """
+        Let the log lines count again for a player whose join lines are missing in the log. Only when the server shows him
+        long after B3 made his client: by then the old lines of the previous player are read.
+        """
+        now = self.time()
+        player = self._logPlayers.get(client.cid)
+        # not timeAdd: the storage replaces it with the time of his first visit
+        if self._isLogPlayer(client) or now - getattr(client, 'joinTime', now) < self._logPlayerRecovery:
+            return
+        if self._isOnSlot(client.cid, vars(client).get('cl_guid')) and self._logPlayers.get(client.cid) == player:
+            self.debug('slot %s: the log did not show that %s joined: reading his lines from now on', client.cid, client.name)
+            self._logPlayers.pop(client.cid, None)
+
+    def getLineClient(self, cid, join=True):
+        """
+        Return the client whom a log line is about, or None. SECURITY: a line of a slot without client may be an old one
+        of a player who is gone. It may make B3 look up who is there now, but it is not about that player.
+        :param cid: The slot number of the line
+        :param join: Whether to look up an unknown player
+        """
+        known = self.clients.getByCID(cid)
+        client = self.getByCidOrJoinPlayer(cid) if join else known
+        if client and (client is not known or not self._isLogPlayer(client)):
+            self.debug('slot %s: the line is older than the client %s: ignored', cid, client.name)
+            return None
+        return client
 
     def OnClientuserinfo(self, action, data, match=None):
         # 2 \ip\145.99.135.227:27960\challenge\-232198920\qport\2781\protocol\68\battleye\1\name\[SNT]^1XLR^78or...
@@ -457,12 +579,14 @@ class Iourt41Parser(AbstractParser):
         bclient = self.parseUserInfo(data)
 
         bot = False
-        if 'cl_guid' not in bclient and 'skill' in bclient:
+        if self.isBotUserinfo(bclient):
             # must be a bot connecting
             self.bot('Bot connecting!')
             bclient['ip'] = '0.0.0.0'
             bclient['cl_guid'] = 'BOT' + str(bclient['cid'])
             bot = True
+        else:
+            self._checkClGuid(bclient)
 
         if 'name' in bclient:
             # remove spaces from name
@@ -482,15 +606,22 @@ class Iourt41Parser(AbstractParser):
             bclient['pbid'] = bclient['cl_guid']
 
         self.verbose('Parsed userinfo: %s' % bclient)
+        self._noteLogPlayer(action, bclient)
 
         if bclient:
             client = self.clients.getByCID(bclient['cid'])
+            if client and self._isCutAnswer(action, client, bclient):
+                self.debug('slot %s: ignoring an incomplete answer about %s', bclient['cid'], client.name)
+                return None
+            if client and self._disconnectReplacedClient(client, bclient, bot):
+                client = None
             if client:
                 # update existing client
                 for k, v in bclient.items():
                     if hasattr(client, 'gear') and k == 'gear' and client.gear != v:
                         self.queueEvent(b3.events.Event(self.getEventID('EVT_CLIENT_GEAR_CHANGE'), v, client))
                 self.updateClientFromUserinfo(client, bclient)
+                self.retryAuth(client)
             else:
                 # make a new client
                 if self.PunkBuster:
@@ -543,7 +674,8 @@ class Iourt41Parser(AbstractParser):
                     guid = nguid
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],
-                                       state=b3.STATE_ALIVE, guid=guid, bot=bot, data={'guid': guid})
+                                       state=b3.STATE_ALIVE, guid=guid, bot=bot, data={'guid': guid},
+                                       cl_guid=bclient.get('cl_guid'), joinTime=self.time())
 
         return None
 
@@ -584,13 +716,13 @@ class Iourt41Parser(AbstractParser):
     def OnHit(self, action, data, match=None):
         # Hit: 13 10 0 8: Grover hit jacobdk92 in the Head
         # Hit: cid acid hitloc aweap: text
-        victim = self.clients.getByCID(match.group('cid'))
+        victim = self.getLineClient(match.group('cid'), join=False)
         if not victim:
             self.debug('No victim')
             #self.on_clientuserinfo(action, data, match)
             return None
 
-        attacker = self.clients.getByCID(match.group('acid'))
+        attacker = self.getLineClient(match.group('acid'), join=False)
         if not attacker:
             self.debug('No attacker')
             return None
@@ -646,7 +778,7 @@ class Iourt41Parser(AbstractParser):
         40:     UT_MOD_GOOMBA --- normal kill line
         """
         self.debug('OnKill: %s (%s)' % (match.group('aweap'), match.group('text')))
-        victim = self.getByCidOrJoinPlayer(match.group('cid'))
+        victim = self.getLineClient(match.group('cid'))
         if not victim:
             self.debug('No victim')
             #self.OnClientuserinfo(action, data, match)
@@ -667,7 +799,7 @@ class Iourt41Parser(AbstractParser):
             self.debug('OnKill: water/lava/falling/trigger_hurt/bombed/flag should be suicides')
             attacker = victim
         else:
-            attacker = self.getByCidOrJoinPlayer(match.group('acid'))
+            attacker = self.getLineClient(match.group('acid'))
         ## End fix attacker
 
         if not attacker:
@@ -711,6 +843,7 @@ class Iourt41Parser(AbstractParser):
         return self.getEvent(event, (last_damage_data[0], weapon, last_damage_data[2], damagetype), attacker, victim)
 
     def OnClientdisconnect(self, action, data, match=None):
+        self._logPlayers.pop(data, None)
         client = self.clients.getByCID(data)
         if client:
             client.disconnect()
@@ -764,7 +897,7 @@ class Iourt41Parser(AbstractParser):
         return self.OnAction(cid, actiontype, data)
 
     def OnAction(self, cid, actiontype, data, match=None):
-        client = self.clients.getByCID(cid)
+        client = self.getLineClient(cid, join=False)
         if not client:
             self.debug('No client found')
             return None
@@ -775,7 +908,7 @@ class Iourt41Parser(AbstractParser):
         # Item: 3 ut_item_helmet
         # Item: 0 team_CTF_redflag
         cid, item = data.split(' ', 1)
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if client:
             # correct flag/bomb-pickups
             if 'flag' in item or 'bomb' in item:
@@ -793,18 +926,53 @@ class Iourt41Parser(AbstractParser):
         self.queueEvent(self.getEvent('EVT_GAME_ROUND_END'))
         return self.getEvent('EVT_SURVIVOR_WIN', data=data)
 
+    def sameName(self, a, b):
+        """
+        Compare two player names, without colors, spaces and the characters which rcon and the game log write differently.
+        """
+        a, b = (self.cleanName(n).replace(' ', '') or self.stripColors(n) for n in (a, b))
+        return a == b
+
+    def _mayQueryForChat(self, cid):
+        """
+        Tell whether a chat line of this slot may cause an rcon query now: a player must not cause one with every line.
+        """
+        now = self.time()
+        last = self._chatQueries.get(cid)
+        if last is not None and 0 <= now - last < self._chatQueryDelay:
+            return False
+        self._chatQueries[cid] = now
+        return True
+
+    def getChatClient(self, cid, name):
+        """
+        Return the player who wrote a chat line, or None. SECURITY: the slot tells who he is. His name must agree, but
+        never selects another player: anybody can take the name of an admin.
+        :param cid: The slot number of the line
+        :param name: The name of the line
+        """
+        known = self.clients.getByCID(cid)
+        if known or self._mayQueryForChat(cid):
+            client = self.getLineClient(cid)
+            if client and self.sameName(client.exactName, name):
+                return client
+            if client and self._mayQueryForChat(cid):
+                # the line about his new name may be lost: ask the server who is on the slot
+                userinfo = self.queryClientUserInfoByCid(cid)
+                if userinfo and self.sameName(self.splitUserInfo(userinfo).get('name', ''), name):
+                    self.OnClientuserinfo(None, userinfo)
+                    if self.clients.getByCID(cid) is client and self.sameName(client.exactName, name):
+                        return client
+        self.warning('Chat line ignored: B3 cannot confirm that it was written by the player now on slot %s (name in '
+                     'the line: %r)', cid, name)
+        return None
+
     def OnSay(self, action, data, match=None):
         # 3:53 say: 8 denzel: lol
         if match is None:
             return
 
-        name = self.stripColors(match.group('name'))
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
-
-        if not client or client.name != name:
-            self.debug('Urban Terror bug spotted: trying to get client by name')
-            client = self.clients.getByName(name)
-
+        client = self.getChatClient(match.group('cid'), match.group('name'))
         if not client:
             self.verbose('No client found')
             return None
@@ -824,13 +992,7 @@ class Iourt41Parser(AbstractParser):
         if match is None:
             return
         
-        name = self.stripColors(match.group('name'))
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
-
-        if not client or client.name != name:
-            self.debug('Urban Terror bug spotted: trying to get client by name')
-            client = self.clients.getByName(name)
-
+        client = self.getChatClient(match.group('cid'), match.group('name'))
         if not client:
             self.verbose('no client found!')
             return None
@@ -849,14 +1011,8 @@ class Iourt41Parser(AbstractParser):
         if match is None:
             return
 
-        name = self.stripColors(match.group('name'))
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
+        client = self.getChatClient(match.group('cid'), match.group('name'))
         target = self.clients.getByCID(match.group('acid'))
-
-        if not client or client.name != name:
-            self.debug('Urban Terror bug spotted: trying to get client by name')
-            client = self.clients.getByName(name)
-
         if not client:
             self.verbose('No client found')
             return None
@@ -1078,7 +1234,17 @@ class Iourt41Parser(AbstractParser):
         a client from self.clients.
         """
         self.debug('synchronizing client info')
-        plist = self.getPlayerList(maxRetries=4)
+        data = self.write('status', maxRetries=4)
+        if not data or not self._reStatusHeader.search(data):
+            self.debug('no answer from the server: keeping the known clients')
+            return None
+
+        plist = dict()
+        for line in data.split('\n'):
+            m = re.match(self._regPlayer, line.strip())
+            if m:
+                plist[m.group('slot')] = m.groupdict()
+
         mlist = dict()
 
         for cid, c in plist.items():
@@ -1106,6 +1272,8 @@ class Iourt41Parser(AbstractParser):
                         client.disconnect()
                 else:
                     self.debug('no-sync: no guid or ip found')
+                if str(cid) in mlist:
+                    self._recoverLogPlayer(client)
 
         return mlist
 
@@ -1195,26 +1363,15 @@ class Iourt41Parser(AbstractParser):
         Return a B3 team given the team value.
         :param team: The team value
         """
-        if str(team).lower() == 'red':
-            team = 1
-        elif str(team).lower() == 'blue':
-            team = 2
-        elif str(team).lower() == 'spectator':
-            team = 3
-        elif str(team).lower() == 'free':
-            team = -1  # will fall back to b3.TEAM_UNKNOWN
-
-        team = int(team)
-        if team == 1:
-            result = b3.TEAM_RED
-        elif team == 2:
-            result = b3.TEAM_BLUE
-        elif team == 3:
-            result = b3.TEAM_SPEC
-        else:
-            result = b3.TEAM_UNKNOWN
-
-        return result
+        # the value may come from the player (userinfo): anything unexpected is an unknown team, never an exception
+        value = str(team).lower()
+        if value in ('red', 'r', '1'):
+            return b3.TEAM_RED
+        if value in ('blue', 'b', '2'):
+            return b3.TEAM_BLUE
+        if value in ('spectator', 's', '3'):
+            return b3.TEAM_SPEC
+        return b3.TEAM_UNKNOWN
 
     def defineGameType(self, gametype_int):
         """
@@ -1379,6 +1536,20 @@ class Iourt41Parser(AbstractParser):
 
         return datatransformed
 
+    def retryAuth(self, client):
+        """
+        Authenticate a connected player whose authentication failed when he joined (storage outage), at most once
+        every _authRetryDelay seconds.
+        """
+        if client.authed or client.authorizing or client.bot or client.hide or not client.guid:
+            return
+        now = self.time()
+        if now - max(client.timeAdd, getattr(client, '_lastAuthRetry', 0)) < self._authRetryDelay:
+            return
+        client._lastAuthRetry = now
+        self.debug('trying again to authenticate %s', client.name)
+        client.auth()
+
     def getByCidOrJoinPlayer(self, cid):
         """
         Return the client matchign the given string.
@@ -1386,7 +1557,8 @@ class Iourt41Parser(AbstractParser):
         """
         client = self.clients.getByCID(cid)
         if client:
-            return client
+            self.retryAuth(client)
+            return self.clients.getByCID(cid)  # None when he was found to be banned
         else:
             userinfostring = self.queryClientUserInfoByCid(cid)
             if userinfostring:
@@ -1423,9 +1595,10 @@ class Iourt41Parser(AbstractParser):
         see http://forums.urbanterror.net/index.php/topic,9356.0.html
         """
         player_teams = dict()
-        letters2slots = dict(A='0', C='2', B='1', E='4', D='3', G='6', F='5', I='8', H='7', K='10', J='9', M='12',
-                             L='11', O='14', N='13', Q='16', P='15', S='18', R='17', U='20', T='19', W='22',
-                             V='21', Y='24', X='23', Z='25')
+
+        def slot(letter):
+            # slot 0 is 'A', slot 1 is 'B'... on servers with more than 26 slots the list goes on after 'Z'
+            return str(ord(letter) - ord('A'))
 
         players_data = self.write('players')
         for line in players_data.split('\n')[3:]:
@@ -1440,12 +1613,12 @@ class Iourt41Parser(AbstractParser):
         g_blueteamlist = cvars.get('g_blueteamlist')
         if g_blueteamlist:
             for letter in g_blueteamlist:
-                player_teams[letters2slots[letter]] = b3.TEAM_BLUE
+                player_teams[slot(letter)] = b3.TEAM_BLUE
 
         g_redteamlist = cvars.get('g_redteamlist')
         if g_redteamlist:
             for letter in g_redteamlist:
-                player_teams[letters2slots[letter]] = b3.TEAM_RED
+                player_teams[slot(letter)] = b3.TEAM_RED
         return player_teams
 
     def _getDamagePoints(self, weapon, hitloc):

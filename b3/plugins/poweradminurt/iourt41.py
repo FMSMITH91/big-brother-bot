@@ -747,7 +747,7 @@ class Poweradminurt41Plugin(b3.plugin.Plugin):
 
         # distribute nonforced players
         random.shuffle(nonforced)
-        n = (len(nonforced) + len(blue) + len(red)) // 2 - len(blue)
+        n = max(0, (len(nonforced) + len(blue) + len(red)) // 2 - len(blue))
         blue.extend(nonforced[:n])
         red.extend(nonforced[n:])
         return blue, red
@@ -1652,7 +1652,7 @@ class Poweradminurt41Plugin(b3.plugin.Plugin):
             client.message('^7Invalid data, try !help paforce')
             return
 
-        if not len(args[1]):
+        if not args[1]:
             client.message('^7Missing data, try !help paforce')
             return
 
@@ -2141,9 +2141,7 @@ class Poweradminurt41Plugin(b3.plugin.Plugin):
             self._pending_teambalance = True
             return
 
-        if self._skill_balance_mode != 0:
-            self.debug('skill balancer is active, not performing classic teamcheck')
-
+        # also when the skill balancer is on: that one looks at the skill difference, not at the number of players
         if self.console.time() > self._ignoreTill:
             self.teambalance()
 

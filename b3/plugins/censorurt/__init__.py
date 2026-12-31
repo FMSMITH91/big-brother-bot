@@ -90,7 +90,7 @@ class CensorurtPlugin(CensorPlugin):
         if self._slap:
             self.console.write('slap %s' % client.cid)
         if not self._mute:
-            CensorPlugin.penalizeClient(self, penalty, client, data='')
+            CensorPlugin.penalizeClient(self, penalty, client, data)
         else:
             if hasattr(client, 'langMuted') and client.langMuted:
                 self.debug('%s is already muted' % client.name)
