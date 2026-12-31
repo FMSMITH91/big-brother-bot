@@ -141,18 +141,21 @@ class PluginmanagerPlugin(b3.plugin.Plugin):
                 Helper that returns a list of available configuration file paths for the given plugin.
                 :param match: The plugin name
                 """
-                # first look in the built-in plugins directory
-                search = '%s%s*%s*' % (b3.getAbsolutePath('@b3\\conf'), os.path.sep, match)
-                self.debug('searching for configuration file(s) matching: %s' % search)
-                collection = glob.glob(search)
-                if len(collection) > 0:
-                    return collection
-                # if none is found, then search in the extplugins directory
+                # first look in the built-in plugins directory, then in the extplugins directory
                 extplugins_dir = self.console.config.get_external_plugins_dir()
-                search = '%s%s*%s*' % (os.path.join(b3.getAbsolutePath(extplugins_dir), match, 'conf'), os.path.sep, match)
-                self.debug('searching for configuration file(s) matching: %s' % search)
-                collection = glob.glob(search)
-                return collection
+                collections = []
+                for conf_dir in (b3.getAbsolutePath('@b3\\conf'),
+                                 os.path.join(b3.getAbsolutePath(extplugins_dir), match, 'conf')):
+                    search = '%s%s*%s*' % (conf_dir, os.path.sep, match)
+                    self.debug('searching for configuration file(s) matching: %s' % search)
+                    collections.append(sorted(glob.glob(search)))
+                # a file named after the plugin wins: 'stats' also matches plugin_xlrstats.ini
+                for collection in collections:
+                    exact = [x for x in collection
+                             if os.path.splitext(os.path.basename(x))[0].lower() in ('plugin_%s' % match, match)]
+                    if exact:
+                        return exact
+                return collections[0] or collections[1]
 
             search_path = _search_config_file(p_name)
             if len(search_path) == 0:
@@ -254,6 +257,7 @@ class PluginmanagerPlugin(b3.plugin.Plugin):
                 return [p_data]
 
             rollback = []
+            plugin_instance = None
 
             try:
 
@@ -284,6 +288,7 @@ class PluginmanagerPlugin(b3.plugin.Plugin):
                     # track down all the plugins that we are enabling so we can rollback
                     # changes if a plugin in the dependency tree fails to load/start
                     rollback.append(p.name)
+                    plugin_instance = None
 
             except b3.exceptions.MissingRequirement:
                 # here we do not have to rollback
@@ -294,9 +299,32 @@ class PluginmanagerPlugin(b3.plugin.Plugin):
                 client.message('^7Could not load plugin ^1%s^7: %s' % (name, e))
                 client.message('^7Please inspect your b3 log file for more information')
                 self.error('plugin %s could not be loaded: %s' % (name, extract_tb(sys.exc_info()[2])))
-                if rollback:
-                    for name in rollback:
-                        self.do_unload(client=client, name=name)
+                if plugin_instance:
+                    # the plugin which failed is not in the plugin list yet, but may have registered things already
+                    self._detach(plugin_instance)
+                for loaded in reversed(rollback):
+                    self.console.getPlugin(loaded).disable()
+                    self.do_unload(client=client, name=loaded)
+
+    def _detach(self, plugin):
+        """
+        Remove the commands, event handlers and crontabs of a plugin.
+        :param plugin: The plugin instance
+        """
+        unreg = [x for x in self._adminPlugin._commands if self._adminPlugin._commands[x].plugin == plugin]
+        for command in unreg:
+            self._adminPlugin.unregisterCommand(command)
+
+        # unregister the event handler
+        self.console.unregisterHandler(plugin)
+
+        # remove all the crontabs bounded to this plugin
+        unreg = [x for x in self.console.cron._tabs
+                    if isinstance(self.console.cron._tabs[x], b3.cron.PluginCronTab)
+                        and self.console.cron._tabs[x].plugin == plugin]
+
+        for tab in unreg:
+            self.console.cron.cancel(tab)
 
     def do_unload(self, client, name=None):
         """
@@ -315,21 +343,7 @@ class PluginmanagerPlugin(b3.plugin.Plugin):
                 if plugin.isEnabled():
                     client.message('^7Plugin ^1%s ^7is currently enabled: disable it first' % name)
                 else:
-                    unreg = [x for x in self._adminPlugin._commands if self._adminPlugin._commands[x].plugin == plugin]
-                    for command in unreg:
-                        self._adminPlugin.unregisterCommand(command)
-
-                    # unregister the event handler
-                    self.console.unregisterHandler(plugin)
-
-                    # remove all the crontabs bounded to this plugin
-                    unreg = [x for x in self.console.cron._tabs
-                                if isinstance(self.console.cron._tabs[x], b3.cron.PluginCronTab)
-                                    and self.console.cron._tabs[x].plugin == plugin]
-
-                    for tab in unreg:
-                        self.console.cron.cancel(tab)
-
+                    self._detach(plugin)
                     del self.console._plugins[name]
                     # queue an event so other plugins may react on this change
                     self.console.queueEvent(self.console.getEvent('EVT_PLUGIN_UNLOADED', data=name))

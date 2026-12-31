@@ -22,6 +22,7 @@
 #                                                                     #
 # ################################################################### #
 
+from unittest.mock import patch
 from tests.plugins.welcome import Welcome_functional_test
 
 class Test_cmd_greeting(Welcome_functional_test):
@@ -131,3 +132,18 @@ class Test_cmd_greeting(Welcome_functional_test):
         self.assertListEqual(['Greeting Test: |3|', 'Greeting changed to: |$connections|'],
                              self.superadmin.message_history)
         self.assertEqual('|%(connections)s|', self.superadmin.greeting)
+
+    def test_longest_greeting_fits_the_database_column(self):
+        self.superadmin.greeting = 'f00'
+        self.superadmin.says('!greeting %s' % ('x' * 129))
+        self.assertListEqual(['Your greeting is too long'], self.superadmin.message_history)
+        self.assertEqual('f00', self.superadmin.greeting)
+        self.superadmin.says('!greeting %s' % ('x' * 128))
+        self.assertEqual('x' * 128, self.superadmin.greeting)
+
+    def test_greeting_refused_by_the_database(self):
+        self.superadmin.greeting = 'f00'
+        with patch.object(self.console.storage, 'setClient', side_effect=Exception('value too long')):
+            self.superadmin.says('!greeting bar')
+        self.assertEqual('f00', self.superadmin.greeting)
+        self.assertNotIn('Greeting changed to: bar', self.superadmin.message_history)

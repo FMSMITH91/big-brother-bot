@@ -92,3 +92,16 @@ class Test_config(B3TestCase):
         self.p._tables = { 'svars': 'current_svars', 'cvars': 'current_clients' }
         self.p.onLoadConfig()
         self.assertEqual("alternate_client_table", self.p._tables['cvars'])
+
+
+class Test_reload(B3TestCase):
+
+    def test_from_ftp_to_local_file(self):
+        conf = CfgConfigParser()
+        conf.loadFromString("[settings]\noutput_file: ftp://u:p@127.0.0.1/status.xml\n")
+        p = StatusPlugin(self.console, conf)
+        p.onLoadConfig()
+        self.assertTrue(p._ftpstatus)
+        conf.set('settings', 'output_file', '/tmp/status.xml')
+        p.onLoadConfig()
+        self.assertFalse(p._ftpstatus)

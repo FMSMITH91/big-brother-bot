@@ -34,6 +34,7 @@ import time
 
 from b3 import functions
 from b3.functions import getCmd
+from b3.plugins.scheduler import convert_dow
 from configparser import NoOptionError
 
 
@@ -86,8 +87,8 @@ class PunkbusterPlugin(b3.plugin.Plugin):
             self.error('could not load settings/bans_file config value: %s' % e)
             self.debug('using default value (%s) for settings/bans_file' % self._bansFile)
 
-        if self._bansFile[0:6] == 'ftp://':
-            self._remoteBansFile = True
+        self._remoteBansFile = self._bansFile[0:6] == 'ftp://'
+        if self._remoteBansFile:
             self._ftpConfig = functions.splitDSN(self._bansFile)
             self.info('accessing pbbans.dat file in remote mode')
         else:
@@ -106,7 +107,8 @@ class PunkbusterPlugin(b3.plugin.Plugin):
 
         if self._rebuildBans != '0':
             minute, hour, day, month, dow = self._rebuildBans.split(' ')
-            self._cronTab = b3.cron.PluginCronTab(self, self.rebuild_bans, '0', minute, hour, day, month, dow)
+            self._cronTab = b3.cron.PluginCronTab(self, self.rebuild_bans, '0', minute, hour, day, month,
+                                                convert_dow(dow))
             self.console.cron + self._cronTab
 
     ####################################################################################################################
@@ -122,7 +124,7 @@ class PunkbusterPlugin(b3.plugin.Plugin):
         """
         q = """SELECT DISTINCT(c.id), c.name, c.ip, c.pbid, p.time_add, p.reason
                FROM penalties p, clients c
-               WHERE c.id = p.client_id && type = 'Ban' && p.inactive = 0 && p.time_expire = -1
+               WHERE c.id = p.client_id AND p.type = 'Ban' AND p.inactive = 0 AND p.time_expire = -1
                ORDER BY p.time_add"""
 
         cursor = self.console.storage.query(q)
@@ -136,7 +138,7 @@ class PunkbusterPlugin(b3.plugin.Plugin):
         while not cursor.EOF:
             r = cursor.getRow()
             if r['reason'] != '':            
-                f.write('[%s] %s "%s" "%s" %s" ""\r\n\r\n' % (time.strftime('%m.%d.%Y %H:%M:%S',
+                f.write('[%s] %s "%s" "%s" "%s" ""\r\n\r\n' % (time.strftime('%m.%d.%Y %H:%M:%S',
                                                               time.localtime(int(r['time_add']))),
                                                               r['pbid'], r['name'], r['ip'], r['reason']))
             else:

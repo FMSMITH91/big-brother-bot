@@ -30,7 +30,9 @@ import b3
 import b3.cron
 import b3.plugin
 import b3.timezones
+import calendar
 import threading
+import time
 
 
 class SchedulerPlugin(b3.plugin.Plugin):
@@ -111,34 +113,40 @@ class SchedulerPlugin(b3.plugin.Plugin):
             except Exception as e:
                 self.error("could not run task %s : %s", task.name, e)
 
-    ####################################################################################################################
-    #                                                                                                                  #
-    #    OTHER METHODS                                                                                                 #
-    #                                                                                                                  #
-    ####################################################################################################################
 
-    def _convertCronHourToUTC(self, hourcron):
-        """
-        Works with "*", "*/4", "5" or 9
-        """
-        hourcron = str(hourcron)
-        if hourcron.strip() == '*':
-            return hourcron
-        if '/' in hourcron:
-            h,divider = hourcron.split('/')
-            if h.strip() == '*':
-                return hourcron
-            UTChour = (int(h.strip()) - self._tzOffset) % 24
-            return "%d/%s" % (UTChour, divider)
-        else:
-            UTChour = (int(hourcron.strip()) - self._tzOffset) % 24
-            tz = str(self._tzOffset)
-            if not tz.startswith('-'):
-                tz = '+' + tz
-            self.debug("%s (UTC%s) -> %s UTC", hourcron, tz, UTChour)
-            return UTChour
- 
- 
+def convert_dow(value):
+    """
+    Convert the days of the week of a crontab (0-7, both 0 and 7 are Sunday) for b3.cron, where 0 is Monday.
+    :param value: The crontab field: a day, a list, a range or a step
+    :return: The field to give to b3.cron.CronTab
+    """
+    days = set()
+    for fragment in str(value).split(','):
+        result = b3.cron.CronTab._getRateFromFragment(fragment.strip(), 8)
+        if result == -1:
+            return '*'
+        days.update([result] if isinstance(result, int) else result)
+    return ','.join(str(day) for day in sorted(set((day - 1) % 7 for day in days)))
+
+
+class SchedulerCronTab(b3.cron.PluginCronTab):
+    """
+    A crontab whose fields have the meaning documented in the crontab manual: they are in the time zone of the B3 main
+    config (B3 runs its crontabs in UTC), and the days of the week are 0-7 where both 0 and 7 are Sunday (0 is Monday
+    for b3.cron.CronTab).
+    """
+
+    def match(self, timetuple):
+        if self.plugin._tzOffset:
+            timetuple = time.gmtime(calendar.timegm(timetuple) + int(self.plugin._tzOffset * 3600))
+        return b3.cron.PluginCronTab.match(self, timetuple)
+
+    def _set_dow(self, value):
+        self._dow = self._getRate(convert_dow(value), 7)
+
+    dow = property(b3.cron.CronTab._get_dow, _set_dow)
+
+
 class TaskConfigError(Exception):
     @property
     def message(self):
@@ -326,8 +334,8 @@ class CronTask(Task):
         schedule this task
         """
         self._getScheduledTime(self.config.attrib)
-        self.cronTab = b3.cron.PluginCronTab(self.plugin, self.runcommands, 
-            self.seconds, self.minutes, self.plugin._convertCronHourToUTC(self.hour), self.day, self.month, self.dow)
+        fields = [str(x).strip() for x in (self.seconds, self.minutes, self.hour, self.day, self.month, self.dow)]
+        self.cronTab = SchedulerCronTab(self.plugin, self.runcommands, *fields)
         self.plugin.console.cron + self.cronTab
         
     def cancel(self):

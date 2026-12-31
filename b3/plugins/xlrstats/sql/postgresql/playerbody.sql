@@ -1,12 +1,12 @@
 CREATE TABLE IF NOT EXISTS %s (
   id SERIAL PRIMARY KEY,
-  bodypart_id SMALLINT NOT NULL DEFAULT '0',
-  player_id SMALLINT NOT NULL DEFAULT '0',
+  bodypart_id INTEGER NOT NULL DEFAULT '0',
+  player_id INTEGER NOT NULL DEFAULT '0',
   kills INTEGER NOT NULL DEFAULT '0',
   deaths INTEGER NOT NULL DEFAULT '0',
-  teamkills SMALLINT NOT NULL DEFAULT '0',
-  teamdeaths SMALLINT NOT NULL DEFAULT '0',
-  suicides SMALLINT NOT NULL DEFAULT '0',
-  FOREIGN KEY(bodypart_id) REFERENCES xlr_bodyparts(id),
-  FOREIGN KEY(player_id) REFERENCES clients(id)
+  teamkills INTEGER NOT NULL DEFAULT '0',
+  teamdeaths INTEGER NOT NULL DEFAULT '0',
+  suicides INTEGER NOT NULL DEFAULT '0'
 );
+CREATE INDEX ON %s (bodypart_id);
+CREATE INDEX ON %s (player_id);

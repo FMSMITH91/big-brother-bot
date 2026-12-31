@@ -103,3 +103,56 @@ class Test_getMultipliers(Tk_functional_test):
         self.superadmin.connects(1)
         self.assertEqual((2.0, 1.0, 2), self.p.getMultipliers(self.joe))
         self.assertEqual((0.75, 0.5, 0), self.p.getMultipliers(self.superadmin))
+
+
+@patch("threading.Timer")
+class Test_attacker_leaves(Tk_functional_test):
+
+    def setUp(self):
+        Tk_functional_test.setUp(self)
+        self.p._round_grace = 0
+        self.joe.connects(0)
+        self.mike.connects(1)
+
+    def leave(self, client):
+        # as the parsers do: FakeClient.disconnects() also wipes the plugin data, which the real server never does
+        self.console.clients.disconnect(client)
+
+    def test_points_are_not_given_to_the_next_player_on_the_slot(self, timer_patch):
+        self.joe.kills(self.mike)
+        self.joe.damages(self.mike, 90)
+        self.assertEqual(290, self.p.getClientTkInfo(self.joe).points)
+        self.leave(self.joe)
+        self.bill.connects(0)
+        self.bill.damages(self.mike, 20)
+        self.assertEqual(20, self.p.getClientTkInfo(self.bill).points)
+
+    def test_slot_is_cleaned_in_a_game_type_without_teams(self, timer_patch):
+        self.joe.kills(self.mike)
+        self.console.game.gameType = 'dm'
+        self.leave(self.joe)
+        self.assertDictEqual({}, self.p.getClientTkInfo(self.mike).attackers)
+
+    def test_leaving_does_not_cancel_the_pending_ban(self, timer_patch):
+        self.joe.tempban = Mock()
+        self.joe.kills(self.mike)
+        self.joe.kills(self.mike)
+        self.assertTrue(self.joe.var(self.p, 'checkBan').value)
+        self.leave(self.joe)
+        self.bill.connects(0)
+        self.bill.damages(self.mike, 20)
+        self.p.checkTKBan(self.joe)
+        self.assertEqual(1, self.joe.tempban.call_count)
+        self.assertEqual(2, self.joe.tempban.call_args[0][2])
+        # the ban must not touch the player who is on the slot now
+        self.assertIsNone(self.joe.cid)
+        self.assertEqual(20, self.p.getClientTkInfo(self.bill).points)
+
+
+class Test_invalid_levels(Tk_functional_test):
+
+    def test_defaults_are_kept(self):
+        levels = dict(self.p._levels)
+        self.conf.set('settings', 'levels', '0,nosuchgroup')
+        self.p.onLoadConfig()
+        self.assertDictEqual(levels, self.p._levels)

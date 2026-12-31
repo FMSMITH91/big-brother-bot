@@ -26,7 +26,7 @@ import b3
 import b3.cron
 import types
 
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 from mockito import when
 from b3.fake import FakeClient
 from b3.plugin import Plugin
@@ -512,3 +512,45 @@ class Test_commands(PluginmanagerTestCase):
         superadmin.says("!plugin info mock")
         # THEN
         self.assertListEqual(['You are running plugin mock v1.1 by Mocker'], superadmin.message_history)
+
+    def test_failed_load_is_rolled_back(self):
+        class DepaPlugin(Plugin):
+            requiresConfigFile = False
+            def onStartup(self):
+                pass
+
+        class DepbPlugin(Plugin):
+            requiresConfigFile = False
+            requiresPlugins = ['depa']
+            def onStartup(self):
+                self.registerEvent('EVT_CLIENT_SAY', self.onSay)
+                raise ValueError('boom')
+            def onSay(self, event):
+                pass
+
+        modules = {'depa': types.SimpleNamespace(DepaPlugin=DepaPlugin),
+                   'depb': types.SimpleNamespace(DepbPlugin=DepbPlugin)}
+        superadmin = FakeClient(self.console, name="superadmin", guid="superadminguid", groupBits=128)
+        superadmin.connects("1")
+        with patch.object(self.console, 'pluginImport', side_effect=lambda name, *args: modules[name]), \
+                patch.object(self.console, 'getPlugin', side_effect=self.console._plugins.get):
+            superadmin.says("!plugin load depb")
+        self.assertIn('Could not load plugin depb: boom', superadmin.message_history)
+        self.assertEqual(['admin', 'pluginmanager'], sorted(self.console._plugins))
+        left = [h.__class__.__name__ for handlers in self.console._handlers.values() for h in handlers]
+        self.assertNotIn('DepaPlugin', left)
+        self.assertNotIn('DepbPlugin', left)
+
+    def test_load_prefers_the_config_file_named_after_the_plugin(self):
+        class FooPlugin(Plugin):
+            def onStartup(self):
+                pass
+
+        superadmin = FakeClient(self.console, name="superadmin", guid="superadminguid", groupBits=128)
+        superadmin.connects("1")
+        found = ['/conf/plugin_afoo.ini', '/conf/plugin_foo.ini']
+        with patch.object(self.console, 'pluginImport', return_value=types.SimpleNamespace(FooPlugin=FooPlugin)), \
+                patch('b3.plugins.pluginmanager.glob.glob', return_value=found), \
+                patch('b3.config.load', return_value=None) as load:
+            superadmin.says("!plugin load foo")
+        self.assertEqual({'/conf/plugin_foo.ini'}, {c[0][0] for c in load.call_args_list})

@@ -28,6 +28,7 @@ import b3.events
 import os
 import re
 import codecs
+import unittest
 
 from mockito import when
 from unittest.mock import ANY
@@ -158,3 +159,27 @@ class Test_chatlogfile(ChatloggerTestCase):
         self.assert_log_line(lines[3], "@1 [Joe] to ALL:\t!setpassword ****** simon")
         for line in lines:
             self.assertNotIn("s3cr3t", line)
+
+    def test_reload_does_not_duplicate_lines(self):
+        with logging_disabled():
+            self.p.onLoadConfig()
+            self.p.onLoadConfig()
+        self.joe.says("hello")
+        self.assertEqual(1, self.count_chatlog_lines())
+        self.assertEqual(1, len(self.p._filelogger.handlers))
+
+    def test_reload_disabling_the_file_closes_it(self):
+        self.conf.set('general', 'save_to_file', 'no')
+        self.conf.set('general', 'save_to_database', 'yes')
+        with logging_disabled():
+            self.p.onLoadConfig()
+        self.assertEqual(0, len(self.p._filelogger.handlers))
+
+
+class Test_postgresql_schema(unittest.TestCase):
+
+    def test_chat_of_a_player_without_database_record_is_accepted(self):
+        # client_id is 0 before the authentication: a foreign key would refuse the message
+        path = os.path.join(os.path.dirname(b3.__file__), 'plugins', 'chatlogger', 'sql', 'postgresql', 'chatlogger.sql')
+        with open(path) as f:
+            self.assertNotIn('REFERENCES', f.read())

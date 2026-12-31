@@ -219,9 +219,12 @@ class XlrstatsPlugin(b3.plugin.Plugin):
         self.registerEvent('EVT_CLIENT_DAMAGE', self.onDamage)       # for assist recognition
 
         # get the Client.id for the bot itself (guid: WORLD or Server(bfbc2/moh/hf))
-        sclient = self.console.clients.getByGUID("WORLD")
-        if sclient is None:
-            sclient = self.console.clients.getByGUID("Server")
+        # (guid <game name>:WORLD on Enemy Territory)
+        sclient = None
+        for guid in ("WORLD", "Server", "%s:WORLD" % self.console.gameName):
+            sclient = self.console.clients.getByGUID(guid)
+            if sclient is not None:
+                break
 
         if sclient is not None:
             self._world_clientid = sclient.id
@@ -231,11 +234,6 @@ class XlrstatsPlugin(b3.plugin.Plugin):
             if player:
                 player.hide = 1
                 self.save_Stat(player)
-
-        # determine the ability to work with damage based assists
-        if self.console.gameName in self._damage_able_games:
-            self.assist_timespan = self.damage_assist_release
-            self._damage_ability = True
 
         # investigate if we can and want to keep a history
         self._xlrstatstables = [self.playerstats_table, self.weaponstats_table, self.weaponusage_table,
@@ -311,7 +309,7 @@ class XlrstatsPlugin(b3.plugin.Plugin):
         self.hide_bots = self.getSetting('settings', 'hide_bots', b3.BOOL, self.hide_bots)
         self.exclude_bots = self.getSetting('settings', 'exclude_bots', b3.BOOL, self.exclude_bots)
         self.min_players = self.getSetting('settings', 'minplayers', b3.INT, self.min_players, lambda x: int(max(x, 0)))
-        self.webfront_version = self.getSetting('settings', 'webfrontversion', b3.STR, self.webfront_version)
+        self.webfront_version = self.getSetting('settings', 'webfrontversion', b3.INT, self.webfront_version)
         self.webfront_url = self.getSetting('settings', 'webfronturl', b3.STR, self.webfront_url)
         self.webfront_config_nr = self.getSetting('settings', 'servernumber', b3.INT, self.webfront_config_nr, validate_server_nr)
         self.keep_history = self.getSetting('settings', 'keep_history', b3.BOOL, self.keep_history)
@@ -326,6 +324,10 @@ class XlrstatsPlugin(b3.plugin.Plugin):
         self.tk_penalty_percent = self.getSetting('settings', 'tk_penalty_percent', b3.FLOAT, self.tk_penalty_percent)
         self.assist_timespan = self.getSetting('settings', 'assist_timespan', b3.INT, self.assist_timespan)
         self.damage_assist_release = self.getSetting('settings', 'damage_assist_release', b3.INT, self.damage_assist_release)
+        # determine the ability to work with damage based assists
+        if self.console.gameName in self._damage_able_games:
+            self.assist_timespan = self.damage_assist_release
+            self._damage_ability = True
         self.prematch_maxtime = self.getSetting('settings', 'prematch_maxtime', b3.INT, self.prematch_maxtime)
         self.announce = self.getSetting('settings', 'announce', b3.BOOL, self.announce)
         self.keep_time = self.getSetting('settings', 'keep_time', b3.BOOL, self.keep_time)
@@ -350,8 +352,9 @@ class XlrstatsPlugin(b3.plugin.Plugin):
                 if os.path.isfile(sql_path):
                     try:
                         with open(sql_path, 'r') as sql_file:
-                            query = self.console.storage.getQueriesFromFile(sql_file)[0]
-                        self.console.storage.query(query % v)
+                            queries = self.console.storage.getQueriesFromFile(sql_file)
+                        for query in queries:
+                            self.console.storage.query(query % v)
                     except Exception as e:
                         self.error("could not create schema for database table '%s': %s", v, e)
                     else:
@@ -566,6 +569,9 @@ class XlrstatsPlugin(b3.plugin.Plugin):
         Otherwise (also on error), it returns None.
         """
         if client is None:
+            if self._world_clientid is None:
+                # this game has no client for the world
+                return None
             client_id = self._world_clientid
         else:
             client_id = client.id
@@ -834,6 +840,9 @@ class XlrstatsPlugin(b3.plugin.Plugin):
                 continue
             elif time.time() - v < self.assist_timespan:
                 assister = self.console.clients.getByCID(k)
+                if assister is None:
+                    # he left the game since
+                    continue
                 self.verbose('----> XLRstats: assister = %s', assister.name)
 
                 anonymous = None
@@ -1382,10 +1391,10 @@ class XlrstatsPlugin(b3.plugin.Plugin):
             if client.bot:
                 if self.hide_bots:
                     self.verbose('hiding bot')
-                    player.hide = True
+                    player.hide = 1
                 else:
                     self.verbose('unhiding bot')
-                    player.hide = False
+                    player.hide = 0
             self.save_Stat(player)
 
             mapstats = self.get_MapStats(self.console.game.mapName)
@@ -1550,9 +1559,9 @@ class XlrstatsPlugin(b3.plugin.Plugin):
 
         # querymax skill from players active in the last 20 days
         seconds = 20 * 86400
-        q = """SELECT %s.time_edit, MAX(%s.skill) AS max_skill FROM %s, %s WHERE %s - %s.time_edit <= %s""" % (
-            self.clients_table, self.playerstats_table, self.clients_table, self.playerstats_table, int(time.time()),
-            self.clients_table, seconds)
+        q = """SELECT MAX(%s.skill) AS max_skill FROM %s, %s WHERE %s.id = %s.client_id AND %s - %s.time_edit <= %s""" % (
+            self.playerstats_table, self.clients_table, self.playerstats_table, self.clients_table,
+            self.playerstats_table, int(time.time()), self.clients_table, seconds)
         cursor = self.query(q)
         r = cursor.getRow()
         _max = r['max_skill']
@@ -1579,18 +1588,22 @@ class XlrstatsPlugin(b3.plugin.Plugin):
     def correctStats(self):
         self.debug('gathering XLRstats statistics')
         _seconds = self._auto_correct_ignore_days * 86400
+        # leave the world client out (some games have none)
+        _not_world = '1 = 1'
+        if self._world_clientid is not None:
+            _not_world = '%s.client_id <> %s' % (self.playerstats_table, self._world_clientid)
         q = """SELECT MAX(%s.skill) AS max_skill, MIN(%s.skill) AS min_skill, SUM(%s.skill) AS sum_skill,
                AVG(%s.skill) AS avg_skill , COUNT(%s.id) AS cnt
                FROM %s, %s
                WHERE %s.id = %s.client_id
-               AND %s.client_id <> %s
+               AND %s
                AND (%s.kills + %s.deaths) > %s
                AND %s - %s.time_edit <= %s""" \
                % (self.playerstats_table, self.playerstats_table, self.playerstats_table,
                   self.playerstats_table, self.playerstats_table,
                   self.playerstats_table, self.clients_table,
                   self.clients_table, self.playerstats_table,
-                  self.playerstats_table, self._world_clientid,
+                  _not_world,
                   self.playerstats_table, self.playerstats_table, self.Kswitch_confrontations,
                   int(time.time()), self.clients_table, _seconds)
 
@@ -1636,8 +1649,8 @@ class XlrstatsPlugin(b3.plugin.Plugin):
 
         if self.auto_correct and round(_correction_factor, _factor_decimals) < 1:
             self.debug('correcting overall skill with factor %s...' % round(_correction_factor, _factor_decimals))
-            self.query("""UPDATE %s SET skill=(SELECT skill * %s ) WHERE %s.client_id <> %s""" % (
-                       self.playerstats_table, _correction_factor, self.playerstats_table, self._world_clientid))
+            self.query("""UPDATE %s SET skill=(SELECT skill * %s ) WHERE %s""" % (
+                       self.playerstats_table, _correction_factor, _not_world))
 
     def purgePlayers(self):
         if not self.auto_purge:
@@ -1736,8 +1749,8 @@ class XlrstatsPlugin(b3.plugin.Plugin):
                  AND (%s - %s.time_edit  <= %s * 60 * 60 * 24) \
                  AND %s.id NOT IN \
                      ( SELECT distinct(target.id) FROM %s as penalties, %s as target \
-                     WHERE (penalties.type = "Ban" \
-                     OR penalties.type = "TempBan") \
+                     WHERE (penalties.type = \'Ban\' \
+                     OR penalties.type = \'TempBan\') \
                      AND inactive = 0 \
                      AND penalties.client_id = target.id \
                      AND ( penalties.time_expire = -1 \
@@ -2008,7 +2021,7 @@ class XlrstatshistoryPlugin(b3.plugin.Plugin):
             # install crontabs
             self._cronTabMonth = b3.cron.PluginCronTab(self, self.snapshot_month, 0, 0, 0, 1, '*', '*')
             self.console.cron + self._cronTabMonth
-            self._cronTabWeek = b3.cron.PluginCronTab(self, self.snapshot_week, 0, 0, 0, '*', '*', 1)  # day 1 is monday
+            self._cronTabWeek = b3.cron.PluginCronTab(self, self.snapshot_week, 0, 0, 0, '*', '*', 0)  # day 0 is monday for b3.cron
             self.console.cron + self._cronTabWeek
         except Exception as msg:
             self.error('unable to install history crontabs: %s', msg)
@@ -2022,6 +2035,14 @@ class XlrstatshistoryPlugin(b3.plugin.Plugin):
     #                                                                                                                  #
     ####################################################################################################################
 
+    @staticmethod
+    def _snapshot_date():
+        """
+        Return the current year, month, ISO week and day as SQL values (the date functions differ on each database).
+        """
+        now = datetime.datetime.now()
+        return '%d, %d, %d, %d' % (now.year, now.month, now.isocalendar()[1], now.day)
+
     def snapshot_month(self):
         """
         Create the monthly snapshot.
@@ -2029,8 +2050,8 @@ class XlrstatshistoryPlugin(b3.plugin.Plugin):
         sql = """INSERT INTO %s (client_id, kills, deaths, teamkills, teamdeaths, suicides, ratio,
                  skill, assists, assistskill, winstreak, losestreak, rounds, year, month, week, day)
                  SELECT client_id, kills, deaths, teamkills, teamdeaths, suicides, ratio, skill, assists,
-                 assistskill, winstreak, losestreak, rounds, YEAR(NOW()), MONTH(NOW()), WEEK(NOW(),3), DAY(NOW())
-                 FROM %s""" % (self.history_monthly_table, self.playerstats_table)
+                 assistskill, winstreak, losestreak, rounds, %s
+                 FROM %s""" % (self.history_monthly_table, self._snapshot_date(), self.playerstats_table)
         try:
             self.query(sql)
             self.verbose('monthly XLRstats snapshot created')
@@ -2044,8 +2065,8 @@ class XlrstatshistoryPlugin(b3.plugin.Plugin):
         sql = """INSERT INTO %s (client_id , kills, deaths, teamkills, teamdeaths, suicides, ratio,
                  skill, assists, assistskill, winstreak, losestreak, rounds, year, month, week, day)
                  SELECT client_id, kills, deaths, teamkills, teamdeaths, suicides, ratio, skill, assists,
-                 assistskill, winstreak, losestreak, rounds, YEAR(NOW()), MONTH(NOW()), WEEK(NOW(),3), DAY(NOW())
-                 FROM %s""" % (self.history_weekly_table, self.playerstats_table)
+                 assistskill, winstreak, losestreak, rounds, %s
+                 FROM %s""" % (self.history_weekly_table, self._snapshot_date(), self.playerstats_table)
         try:
             self.query(sql)
             self.verbose('weekly XLRstats snapshot created')
@@ -2182,7 +2203,8 @@ class CtimePlugin(b3.plugin.Plugin):
             return False
 
         self.info('purge of connection info older than %s days ...', self._max_age_in_days)
-        q = """DELETE FROM %s WHERE came < %i""" % (self.ctime_table, (self.console.time() - (self._max_age_in_days * 24 * 60 * 60)))
+        # came is a text column: PostgreSQL does not compare it with a number
+        q = """DELETE FROM %s WHERE came < '%i'""" % (self.ctime_table, (self.console.time() - (self._max_age_in_days * 24 * 60 * 60)))
         self.debug('CTIME QUERY: %s ' % q)
         self.console.storage.query(q)
 
