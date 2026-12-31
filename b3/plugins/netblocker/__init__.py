@@ -86,7 +86,7 @@ class NetblockerPlugin(b3.plugin.Plugin):
         """
         blocks = []
         for raw in (setting or '').split(','):
-            entry = re.sub(r'\s*-\s*', '-', raw.strip())
+            entry = '-'.join(part.strip() for part in raw.split('-'))
             if not entry or entry == '0.0.0.0':
                 continue  # nothing to block
             try:

@@ -105,7 +105,7 @@ class PublistPlugin(b3.plugin.Plugin):
 
         self.info('initial heartbeat will be sent to B3 master server at %s minutes' % (str(_im).zfill(2)))
         self._initialCronTab = b3.cron.OneTimeCronTab(self.initialUpdate, 0, _im, '*', '*', '*', '*')
-        self.console.cron + self._initialCronTab
+        self.console.cron.add(self._initialCronTab)
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -132,7 +132,7 @@ class PublistPlugin(b3.plugin.Plugin):
         """
         for crontab in (self._cronTab, self._initialCronTab):
             if crontab:
-                self.console.cron - crontab
+                self.console.cron.cancel(id(crontab))
         self._cronTab = self._initialCronTab = None
 
     def initialUpdate(self):
@@ -141,7 +141,7 @@ class PublistPlugin(b3.plugin.Plugin):
         """
         # done with this crontab: remove it now, so removeCrontab() cannot remove it while the scheduler does the same
         if self._initialCronTab:
-            self.console.cron - self._initialCronTab
+            self.console.cron.cancel(id(self._initialCronTab))
             self._initialCronTab = None
         self.update()
 
