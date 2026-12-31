@@ -114,6 +114,21 @@ class SchedulerPlugin(b3.plugin.Plugin):
                 self.error("could not run task %s : %s", task.name, e)
 
 
+def convert_dow(value):
+    """
+    Convert the days of the week of a crontab (0-7, both 0 and 7 are Sunday) for b3.cron, where 0 is Monday.
+    :param value: The crontab field: a day, a list, a range or a step
+    :return: The field to give to b3.cron.CronTab
+    """
+    days = set()
+    for fragment in str(value).split(','):
+        result = b3.cron.CronTab._getRateFromFragment(fragment.strip(), 8)
+        if result == -1:
+            return '*'
+        days.update([result] if isinstance(result, int) else result)
+    return ','.join(str(day) for day in sorted(set((day - 1) % 7 for day in days)))
+
+
 class SchedulerCronTab(b3.cron.PluginCronTab):
     """
     A crontab whose fields have the meaning documented in the crontab manual: they are in the time zone of the B3 main
@@ -127,14 +142,7 @@ class SchedulerCronTab(b3.cron.PluginCronTab):
         return b3.cron.PluginCronTab.match(self, timetuple)
 
     def _set_dow(self, value):
-        days = set()
-        for fragment in str(value).split(','):
-            result = self._getRateFromFragment(fragment.strip(), 8)
-            if result == -1:
-                self._dow = -1
-                return
-            days.update([result] if isinstance(result, int) else result)
-        self._dow = sorted(set((day - 1) % 7 for day in days))
+        self._dow = self._getRate(convert_dow(value), 7)
 
     dow = property(b3.cron.CronTab._get_dow, _set_dow)
 

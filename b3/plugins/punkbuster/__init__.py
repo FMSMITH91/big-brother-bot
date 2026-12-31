@@ -34,6 +34,7 @@ import time
 
 from b3 import functions
 from b3.functions import getCmd
+from b3.plugins.scheduler import convert_dow
 from configparser import NoOptionError
 
 
@@ -106,7 +107,8 @@ class PunkbusterPlugin(b3.plugin.Plugin):
 
         if self._rebuildBans != '0':
             minute, hour, day, month, dow = self._rebuildBans.split(' ')
-            self._cronTab = b3.cron.PluginCronTab(self, self.rebuild_bans, '0', minute, hour, day, month, dow)
+            self._cronTab = b3.cron.PluginCronTab(self, self.rebuild_bans, '0', minute, hour, day, month,
+                                                convert_dow(dow))
             self.console.cron + self._cronTab
 
     ####################################################################################################################

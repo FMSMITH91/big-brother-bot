@@ -155,3 +155,14 @@ class Test_rebuild_bans_query(B3TestCase):
         conf.set('settings', 'bans_file', '/tmp/pbbans.dat')
         p.onLoadConfig()
         self.assertFalse(p._remoteBansFile)
+
+    def test_day_of_week(self):
+        # 0 and 7 are Sunday, as in the crontab documentation the config file refers to
+        for dow, expected in (('0', [6]), ('7', [6]), ('1', [0]), ('1-5', [0, 1, 2, 3, 4]), ('*', list(range(7)))):
+            conf = CfgConfigParser()
+            conf.loadFromString("[settings]\nbans_file: ftp://u:p@127.0.0.1/pbbans.dat\nrebuild_bans: 30 4 * * %s\n" % dow)
+            p = PunkbusterPlugin(self.console, conf)
+            p.onLoadConfig()
+            # tm_wday: 0 is Monday
+            days = [d for d in range(7) if p._cronTab.match((2026, 12, 28, 4, 30, 0, d, 1, 0))]
+            self.assertEqual(expected, days, dow)
