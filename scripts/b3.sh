@@ -301,8 +301,9 @@ function b3_start() {
 #              B3 it restarts. What still runs after STOP_TIMEOUT seconds is killed: a second B3 must never be started
 #              next to it.
 function b3_terminate() {
+    local i
     local MAIN="$(pgrep -P "${1}")"
-    if [ -z "${MAIN}" ]; then
+    if [[ -z "${MAIN}" ]]; then
         return 0
     fi
     local PIDS="${MAIN} $(pgrep -P "${MAIN//$'\n'/,}")"

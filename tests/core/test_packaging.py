@@ -253,6 +253,17 @@ while time.time() < end:
             with open(os.path.join(self.root, 'clean')) as f:
                 self.assertEqual('x' * n, f.read())
 
+    def test_clean_restarts_what_was_running(self):
+        self.addCleanup(self.b3_sh, 'stop', B3_AUTORESTART='0')
+        self.b3_sh('start', B3_AUTORESTART='0')
+        before = self.running()
+        output = self.b3_sh('clean', B3_AUTORESTART='0')
+        self.assertIn('B3[tdm] stopped', output)
+        self.assertIn('B3[tdm] started', output)
+        after = self.running()
+        self.assertEqual(1, len(after))
+        self.assertNotEqual(before, after)
+
     def test_stop_kills_a_b3_which_hangs(self):
         for restart in ('1', '0'):
             self.b3_sh('start', B3_AUTORESTART=restart, HANG='1')
