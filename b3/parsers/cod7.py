@@ -302,26 +302,19 @@ class Cod7Parser(b3.parsers.cod5.Cod5Parser):
             self.verbose2('Invalid GUID: %s' %codguid)
             codguid = None
 
-        client = self.getClient(match)
+        client = self.clients.getByCID(cid)
+        if client and self.isOtherPlayer(client, codguid):
+            self.debug('Slot %s has the player with guid %r now: disconnecting %s', cid, codguid, client.name)
+            client.disconnect()
+            client = None
+
         if client:
             self.verbose2('Client object already exists')
-            # lets see if the name/guids match for this client, prevent player mixups after mapchange (not with PunkBuster enabled)
-            if not self.PunkBuster:
-                if self.IpsOnly:
-                    # this needs testing since the name cleanup code may interfere with this next condition
-                    if name != client.name:
-                        self.debug('This is not the correct client (%s <> %s): disconnecting' %(name, client.name))
-                        client.disconnect()
-                        return None
-                    else:
-                        self.verbose2('client.name in sync: %s == %s' %(name, client.name))
-                else:
-                    if codguid != client.guid:
-                        self.debug('This is not the correct client (%s <> %s): disconnecting' %(codguid, client.guid))
-                        client.disconnect()
-                        return None
-                    else:
-                        self.verbose2('client.guid in sync: %s == %s' %(codguid, client.guid))
+            if self.IpsOnly and not self.PunkBuster and name != client.name:
+                # this needs testing since the name cleanup code may interfere with this condition
+                self.debug('This is not the correct client (%s <> %s): disconnecting..' % (name, client.name))
+                client.disconnect()
+                return None
 
             # update existing client
             client.state = b3.STATE_ALIVE

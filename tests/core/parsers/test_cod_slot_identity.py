@@ -33,7 +33,7 @@ class CodSlotTestCase(CodAuthMixin, unittest.TestCase):
     def make(self, name):
         conf = XmlConfigParser()
         conf.loadFromString('<configuration><settings name="server"><set name="game_log"/></settings></configuration>')
-        self.console = getattr(importlib.import_module('b3.parsers.' + name), name.title() + 'Parser')(conf)
+        self.console = getattr(importlib.import_module('b3.parsers.' + name), name.capitalize() + 'Parser')(conf)
         self.status = ''
         self.setUpAuthQueue('')
         self.console.write = lambda cmd, *a, **k: HEADER + self.status if cmd == 'status' else ''
@@ -136,3 +136,74 @@ class Test_unban_without_an_admin(CodSlotTestCase):
             admin.message = Mock()
             self.console.unban(client, admin=admin, silent=True)
             self.assertEqual(1, admin.message.call_count, name)
+
+
+class Test_guid_of_the_line(CodSlotTestCase):
+    """
+    The quit line of the former player was not read: the guid in each line tells that the slot has somebody else.
+    """
+    GUIDS = dict(GUIDS, cod4gr=('a' * 32, 'b' * 32), cod6=('110000100000001', '110000100000002'),
+                 cod7=('110000100000001', '110000100000002'), cod8=('0110000100000001', '0110000100000002'))
+    GUIDS['cod6'] = GUIDS['cod8']
+
+    def boss(self, name, punkbuster=False, ipsonly=False):
+        self.make(name)
+        self.console.IpsOnly = ipsonly
+        self.console.PunkBuster = Mock() if punkbuster else None
+        boss, evil = self.GUIDS[name]
+        guid = 'c' * 32 if punkbuster else '192.0.2.1' if ipsonly else boss
+        data = {'codguid': boss} if punkbuster or ipsonly else {}
+        client = self.console.clients.newClient('3', name='Boss', guid=guid, ip='192.0.2.1', data=data)
+        self.queued = []
+        self.console.queueEvent = lambda event, expire=10: self.queued.append(event)
+        return client, boss, evil
+
+    def types(self):
+        return [self.console.getEventKey(e.type) for e in self.queued]
+
+    def test_chat(self):
+        for name in self.GUIDS:
+            for options in ({}, {'punkbuster': True}, {'ipsonly': True}):
+                for kind in ('say', 'sayteam'):
+                    client, boss, evil = self.boss(name, **options)
+                    self.console.parseLine('0:09 %s;%s;3;Boss;!help' % (kind, boss))
+                    self.assertEqual(1, len(self.queued), (name, options, kind))
+                    del self.queued[:]
+                    self.console.parseLine('0:09 %s;%s;3;Boss;!kick Joe' % (kind, evil))
+                    self.assertEqual(['EVT_CLIENT_DISCONNECT'], self.types(), (name, options, kind))
+                    self.assertFalse(client.connected, (name, options, kind))
+
+    def test_tell(self):
+        for name in self.GUIDS:
+            client, boss, evil = self.boss(name)
+            self.console.parseLine('0:09 tell;%s;3;Boss;%s;3;Boss;!kick Joe' % (evil, evil))
+            self.assertNotIn('EVT_CLIENT_PRIVATE_SAY', self.types(), name)
+
+    def test_join(self):
+        for name in self.GUIDS:
+            for options in ({}, {'punkbuster': True}, {'ipsonly': True}):
+                client, boss, evil = self.boss(name, **options)
+                self.console.parseLine('0:10 J;%s;3;Boss' % boss)
+                self.assertTrue(client.connected, (name, options))
+                self.console.parseLine('0:10 J;%s;3;Boss' % evil)
+                self.assertFalse(client.connected, (name, options))
+                self.assertEqual(evil, self.console._joining['3'], (name, options))
+
+    def test_kill_and_damage(self):
+        for name in self.GUIDS:
+            for action in ('K', 'D'):
+                for role in ('attacker', 'victim'):
+                    client, boss, evil = self.boss(name)
+                    self.console.clients.newClient('4', name='Joe', guid=boss[:-1] + '9', ip='192.0.2.4')
+                    del self.queued[:]
+                    players = ['%s;4;axis;Joe' % (boss[:-1] + '9'), '%s;3;axis;Boss' % evil]
+                    if role == 'victim':
+                        players.reverse()
+                    self.console.parseLine('0:10 %s;%s;%s;m4_mp;100;MOD_RIFLE_BULLET;head' % ((action,) + tuple(players)))
+                    self.assertFalse([t for t in self.types() if 'KILL' in t or 'DAMAGE' in t], (name, action, role))
+
+    def test_invalid_guid(self):
+        for name in self.GUIDS:
+            client, boss, evil = self.boss(name)
+            self.console.parseLine('0:09 say;0;3;Boss;!kick Joe')
+            self.assertNotIn('EVT_CLIENT_SAY', self.types(), name)

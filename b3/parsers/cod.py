@@ -372,27 +372,19 @@ class CodParser(AbstractParser):
             self.verbose2('Invalid GUID: %s. GUID length set to %s' % (codguid, self._guidLength))
             codguid = None
 
-        client = self.getClient(match)
+        client = self.clients.getByCID(cid)
+        if client and self.isOtherPlayer(client, codguid):
+            self.debug('Slot %s has the player with guid %r now: disconnecting %s', cid, codguid, client.name)
+            client.disconnect()
+            client = None
 
         if client:
             self.verbose2('Client object already exists')
-            # lets see if the name/guids match for this client, prevent player mixups after mapchange (not with PunkBuster enabled)
-            if not self.PunkBuster:
-                if self.IpsOnly:
-                    # this needs testing since the name cleanup code may interfere with this next condition
-                    if name != client.name:
-                        self.debug('This is not the correct client (%s <> %s): disconnecting..' % (name, client.name))
-                        client.disconnect()
-                        return None
-                    else:
-                        self.verbose2('client.name in sync: %s == %s' % (name, client.name))
-                else:
-                    if codguid != client.guid:
-                        self.debug('This is not the correct client (%s <> %s): disconnecting...' % (codguid, client.guid))
-                        client.disconnect()
-                        return None
-                    else:
-                        self.verbose2('client.guid in sync: %s == %s' % (codguid, client.guid))
+            if self.IpsOnly and not self.PunkBuster and name != client.name:
+                # this needs testing since the name cleanup code may interfere with this condition
+                self.debug('This is not the correct client (%s <> %s): disconnecting..' % (name, client.name))
+                client.disconnect()
+                return None
 
             client.state = b3.STATE_ALIVE
             client.name = name
@@ -528,7 +520,7 @@ class CodParser(AbstractParser):
     def OnItem(self, action, data, match=None):
         guid, cid, name, item = data.split(';', 3)
         client = self.clients.getByCID(cid)
-        if client:
+        if client and not self.isOtherPlayer(client, guid):
             return self.getEvent('EVT_CLIENT_ITEM_PICKUP', data=item, client=client)
         return None
 
@@ -575,6 +567,32 @@ class CodParser(AbstractParser):
         Whether a guid from the game log or from rcon status can identify a player.
         """
         return bool(codguid) and len(codguid) >= self._guidLength
+
+    def isOtherPlayer(self, client, codguid):
+        """
+        Whether a log line with this guid is not about the client B3 has on the slot. Quit lines get lost when the
+        log is not read, and with PunkBuster or IpsOnly the client's guid is not the one in the log.
+        """
+        known = client.data.get('codguid')
+        if not known and not self.PunkBuster and not self.IpsOnly:
+            known = client.guid
+        if client.hide or client.bot or not known:
+            return False
+        return not self.isValidGuid(codguid) or not b3.functions.fuzzyGuidMatch(known, codguid)
+
+    def getClient(self, match=None, attacker=None, victim=None):
+        """
+        Get the client a log line is about, or None when the line has another guid than the client on the slot.
+        """
+        client = AbstractParser.getClient(self, match, attacker, victim)
+        line = (attacker or victim or match).groupdict()
+        codguid = line.get('aguid' if attacker else 'guid')
+        if client and self.isOtherPlayer(client, codguid):
+            self.debug('Slot %s has the player with guid %r now, not %s', client.cid, codguid, client.name)
+            if self.isValidGuid(codguid):
+                client.disconnect()
+            return None
+        return client
 
     def _startJoining(self, cid, codguid):
         """
@@ -640,16 +658,14 @@ class CodParser(AbstractParser):
                 return None
         # PunkBuster is not enabled, using codguid
         elif sp:
-            if self.IpsOnly:
-                codguid = sp['ip']
-            if not codguid:
+            if not codguid and not self.IpsOnly:
                 self.warning('Missing or wrong CodGuid and PunkBuster is disabled: cannot authenticate!')
                 if self._counter.get(cid):
                     self._counter.pop(cid)
                 self._drop_pending_says(cid)
                 return None
             else:
-                guid = codguid
+                guid = sp['ip'] if self.IpsOnly else codguid
                 pbid = ''
                 ip = sp['ip']
                 if self._counter.get(cid):
