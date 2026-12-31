@@ -1232,7 +1232,7 @@ class AbstractParser(b3.parser.Parser):
         """
         map_id = self.getMapIdByName(map_name)
         mapList = self.getFullMapRotationList()
-        target_gamemode_id = gamemode_id if gamemode_id else self.game.gameType
+        target_gamemode_id = gamemode_id
 
         # we want to find the next index to set for mapList
         nextMapListIndex = None
@@ -1240,25 +1240,26 @@ class AbstractParser(b3.parser.Parser):
         # simple case : mapList is empty. Then just add our map at index 0 and load it
         if not len(mapList):
             nextMapListIndex = 0
+            target_gamemode_id = target_gamemode_id or self.game.gameType
             self.write(('mapList.add', map_id, target_gamemode_id, number_of_rounds, nextMapListIndex))
         else:
-            # the wanted map could already be in the rotation list (if gamemode specified)
+            # the wanted map could already be in the rotation list
             if gamemode_id is not None:
-                maps_for_current_gamemode = mapList.getByNameAndGamemode(map_id, gamemode_id)
-                if len(maps_for_current_gamemode):
-                    nextMapListIndex = list(maps_for_current_gamemode.keys())[0]
+                matching_maps = mapList.getByNameGamemodeAndRounds(map_id, gamemode_id, number_of_rounds)
+            else:
+                # no gamemode asked: the first entry for that map will do
+                matching_maps = mapList.getByName(map_id)
 
-            # FIXME: some logic here is wrong (Fenix)
-            # or it could be in map rotation list for another gamemode
-            if nextMapListIndex is None:
-                filtered_mapList = mapList.getByName(map_id)
-                if len(filtered_mapList):
-                    nextMapListIndex = list(filtered_mapList.keys())[0]
-
-            # or map is not found in mapList and we need to insert it after the index of the current map
-            current_index = self.write(('mapList.getMapIndices',))[0]
-            nextMapListIndex = int(current_index) + 1
-            self.write(('mapList.add', map_id, target_gamemode_id, number_of_rounds, nextMapListIndex))
+            if len(matching_maps):
+                nextMapListIndex = list(matching_maps.keys())[0]
+                target_gamemode_id = matching_maps[nextMapListIndex]['gamemode']
+                number_of_rounds = matching_maps[nextMapListIndex]['num_of_rounds']
+            else:
+                # map is not found in mapList and we need to insert it after the index of the current map
+                target_gamemode_id = target_gamemode_id or self.game.gameType
+                current_index = self.write(('mapList.getMapIndices',))[0]
+                nextMapListIndex = int(current_index) + 1
+                self.write(('mapList.add', map_id, target_gamemode_id, number_of_rounds, nextMapListIndex))
 
         # now we have a nextMapListIndex correctly set to the wanted map
         self.write(('mapList.setNextMapIndex', nextMapListIndex))
