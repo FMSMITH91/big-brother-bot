@@ -1618,12 +1618,19 @@ class AdminPlugin(b3.plugin.Plugin):
             return True
         return sclient.realMaxLevel < client.maxLevel
 
+    @staticmethod
+    def isClientPattern(text):
+        """
+        Tell whether the text can designate a player: a slot number, or at least 2 characters of a name or @id.
+        """
+        return len(text) > 1 or text in '0123456789'
+
     def cmd_putgroup(self, data, client, cmd=None):
         """
         <client> <group> - add a client to a group
         """
-        m = re.match('^(.{2,}|[0-9]) ([a-z][a-z0-9]+)$', data, re.I)
-        if not m:
+        m = re.match('^(.+) ([a-z][a-z0-9]+)$', data, re.I)
+        if not m or not self.isClientPattern(m.group(1)):
             client.message(self.getMessage('invalid_parameters'))
             return
 
@@ -1659,8 +1666,8 @@ class AdminPlugin(b3.plugin.Plugin):
         """
         <client> <group> - remove a client from a group
         """
-        m = re.match('^([^ ]{2,}|[0-9]) ([a-z]+)$', cid)
-        if not m:
+        m = re.match('^([^ ]+) ([a-z]+)$', cid)
+        if not m or not self.isClientPattern(m.group(1)):
             client.message(self.getMessage('invalid_parameters'))
         else:
         
