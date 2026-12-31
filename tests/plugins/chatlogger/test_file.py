@@ -28,6 +28,7 @@ import b3.events
 import os
 import re
 import codecs
+import unittest
 
 from mockito import when
 from unittest.mock import ANY
@@ -173,3 +174,12 @@ class Test_chatlogfile(ChatloggerTestCase):
         with logging_disabled():
             self.p.onLoadConfig()
         self.assertEqual(0, len(self.p._filelogger.handlers))
+
+
+class Test_postgresql_schema(unittest.TestCase):
+
+    def test_chat_of_a_player_without_database_record_is_accepted(self):
+        # client_id is 0 before the authentication: a foreign key would refuse the message
+        path = os.path.join(os.path.dirname(b3.__file__), 'plugins', 'chatlogger', 'sql', 'postgresql', 'chatlogger.sql')
+        with open(path) as f:
+            self.assertNotIn('REFERENCES', f.read())
