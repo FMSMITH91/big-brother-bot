@@ -22,6 +22,9 @@
 #                                                                     #
 # ################################################################### #
 
+import calendar
+import time
+
 from unittest.mock import Mock
 from mockito import when
 from b3.plugins.scheduler import DaylyTask, HourlyTask
@@ -90,13 +93,6 @@ class Test_daily_task(SchedulerTestCase):
         </configuration>""")
         self.assertEqual(1, len(self.p._tasks))
 
-    def test_convertCronHourToUTC_int(self):
-        self.p = self.load_plugin("""<configuration plugin="scheduler"/>""")
-        self.p._tzOffset = 2
-        self.assertEqual(22, self.p._convertCronHourToUTC(0))
-        self.assertEqual(22, self.p._convertCronHourToUTC('0'))
-        self.assertEqual('*', self.p._convertCronHourToUTC('*'))
-        self.assertEqual('1/4', self.p._convertCronHourToUTC('3/4'))
 
 
 class Test_task_config(SchedulerTestCase):
@@ -120,3 +116,50 @@ class Test_task_config(SchedulerTestCase):
         self.assertEqual(0, len(p2._restart_tasks))
         for t in p1._tasks:
             t.cancel()
+
+
+class Test_cron_syntax(SchedulerTestCase):
+    """
+    The fields of a task have the meaning documented in crontab(5), in the time zone of the B3 main config.
+    """
+    def runs(self, attributes, start='2026-12-27 00:00', hours=24 * 7, tz='GMT', tag='cron'):
+        """
+        Return the UTC times ('Sun 07:00') a task runs at, checking every minute from a Sunday.
+        """
+        when(self.console.config).get('b3', 'time_zone').thenReturn(tz)
+        self.load_plugin("""<configuration plugin="scheduler">
+            <%s name="t" %s><rcon>say hello</rcon></%s></configuration>""" % (tag, attributes, tag))
+        self.assertEqual(1, len(self.p._tasks), 'task not loaded: %s' % attributes)
+        first = calendar.timegm(time.strptime(start, '%Y-%m-%d %H:%M'))
+        times = [time.gmtime(first + 60 * m) for m in range(hours * 60)]
+        return [time.strftime('%a %H:%M', t) for t in times if self.p._tasks[0].cronTab.match(t)]
+
+    def test_day_of_week(self):
+        for dow, expected in (('0', ['Sun']), ('7', ['Sun']), ('1', ['Mon']), ('6', ['Sat']), ('1,3', ['Mon', 'Wed']),
+                              ('1-5', ['Mon', 'Tue', 'Wed', 'Thu', 'Fri']), ('5-7', ['Sun', 'Fri', 'Sat']),
+                              ('0,2-3', ['Sun', 'Tue', 'Wed']), ('*/3', ['Sun', 'Wed', 'Sat']),
+                              ('*', ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'])):
+            self.assertEqual([d + ' 07:00' for d in expected], self.runs('minutes="0" hour="7" dow="%s"' % dow), dow)
+
+    def test_invalid_day_of_week(self):
+        self.load_plugin("""<configuration plugin="scheduler">
+            <cron name="t" dow="8"><rcon>say hello</rcon></cron></configuration>""")
+        self.assertEqual(0, len(self.p._tasks))
+
+    def test_hour_lists_and_ranges(self):
+        self.assertEqual(['Sun 02:00', 'Sun 14:00'], self.runs('minutes="0" hour="2,14"', hours=24))
+        self.assertEqual(['Sun 18:30', 'Sun 19:30', 'Sun 20:30'], self.runs('minutes="30" hour="18-20"', hours=24))
+        self.assertEqual(['Sun 08:00', 'Sun 10:00', 'Sun 12:00'], self.runs('minutes="0" hour="8-12/2"', hours=24))
+
+    def test_minute_and_day_lists_and_ranges(self):
+        self.assertEqual(['Sun 05:10', 'Sun 05:11', 'Sun 05:40'], self.runs('minutes="10-11,40" hour="5"', hours=24))
+        self.assertEqual(['Mon 00:00', 'Tue 00:00'], self.runs('minutes="0" hour="0" day="28-29" month="6,12"'))
+
+    def test_time_zone(self):
+        # 01:00 on Monday in Paris is still Sunday in UTC
+        self.assertEqual(['Sun 00:00'], self.runs('minutes="0" hour="1" dow="0"', tz='CET'))
+        self.assertEqual(['Sun 23:30'], self.runs('minutes="30" hour="0" dow="1"', tz='CET'))
+        self.assertEqual(['Sun 03:00'], self.runs('hour="22" dow="6"', tz='EST', tag='daily', hours=24))
+
+    def test_half_hour_time_zone(self):
+        self.assertEqual(['Sun 21:30'], self.runs('minutes="0" hour="7"', tz='ACST', hours=24))
