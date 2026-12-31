@@ -43,6 +43,9 @@ class Iourt42Client(Client):
     # how many times the server did not tell whether he has a Frozen Sand account (see FrozenSandAccounts.retryAuth)
     accountUnknown = 0
 
+    # whether something hints at an account: the server may confirm it only some time after he joined
+    accountClaimed = False
+
     def auth_by_guid(self):
         """
         Authorize this client using his GUID.
@@ -137,7 +140,7 @@ class Iourt42Client(Client):
             fsa_info = self.console.queryClientFrozenSandAccount(self.cid, self.exactName,
                                                                  vars(self).get('cl_guid', guid))
             self.pbid = pbid = fsa_info.get('login', None)
-            self.accountUnknown = 0 if 'login' in fsa_info else 1
+            self.accountUnknown = 0 if pbid or ('login' in fsa_info and not self.accountClaimed) else 1
 
         self.console.verbose("Auth with %r", {'name': name, 'ip': ip, 'pbid': pbid, 'guid': guid})
 
@@ -217,7 +220,9 @@ class FrozenSandAccounts(object):
         Client 3 is not active.
 
         SECURITY: the server answers for whoever is on the slot now, while the game log may be read later. To
-        authenticate a player give his name and cl_guid: an answer which is not about him is dropped.
+        authenticate a player give his name and cl_guid: an answer which is not about him is dropped. An account counts
+        only when the server shows his cl_guid on the slot between two equal answers. The name decides nothing there: the
+        game may have changed it. Without account the name must be his.
         :return: The answer, {} when it is unknown whether the player has an account
         """
         data = self.write('auth-whois %s' % cid)
@@ -232,20 +237,14 @@ class FrozenSandAccounts(object):
             return {}
         info = m.groupdict()
         if name is not None:
-            if not self.sameName(info['name'], name):
+            if info['login']:
+                if not self._isOnSlot(cid, cl_guid) or self.queryClientFrozenSandAccount(cid).get('login') != info['login']:
+                    self.debug('auth-whois %s: the slot is not (or no longer) used by this %r: ignored', cid, name)
+                    return {}
+            elif not self.sameName(info['name'], name):
                 self.debug('auth-whois %s answered for %r, not for %r: ignored', cid, info['name'], name)
                 return {}
-            if info['login'] and not self._isOnSlot(cid, cl_guid):
-                self.debug('auth-whois %s: the slot is not (or no longer) used by this %r: ignored', cid, name)
-                return {}
         return info
-
-    def _isOnSlot(self, cid, cl_guid):
-        """
-        Tell whether the server confirms that the player with this cl_guid is on the slot now.
-        """
-        userinfo = self.queryClientUserInfoByCid(cid) if cl_guid else None
-        return bool(userinfo) and self.splitUserInfo(userinfo).get('cl_guid') == cl_guid
 
     def retryAuth(self, client):
         """
@@ -258,24 +257,51 @@ class FrozenSandAccounts(object):
         now = self.time()
         if now - max(client.timeAdd, getattr(client, '_lastAuthRetry', 0)) < self._authRetryDelay:
             return
-        client._lastAuthRetry = now
+        self._askAccount(client)
+
+    def _askAccount(self, client):
+        """
+        Ask the server for the account of an authenticated player.
+        """
+        client._lastAuthRetry = self.time()
         cid = client.cid
-        info = self.queryClientFrozenSandAccount(cid, client.exactName, vars(client).get('cl_guid', client.guid))
-        if 'login' not in info:
-            client.accountUnknown = tries + 1
+        cl_guid = vars(client).get('cl_guid', client.guid)
+        info = self.queryClientFrozenSandAccount(cid, client.exactName, cl_guid)
+        login = info.get('login')
+        if not login:
+            # final only when he has none and nothing hints at one
+            client.accountUnknown = client.accountUnknown + 1 if login is None or client.accountClaimed else 0
             return
-        client.accountUnknown = 0
-        if info['login'] and info['login'] != client.pbid:
+        if login != client.pbid:
             # the account decides who he is: let him join again
             userinfo = self.queryClientUserInfoByCid(cid)
-            if userinfo:
-                self.debug('%s has the account %s: authenticating him again', client.name, info['login'])
-                team = client.team
-                client.disconnect()
-                self.OnClientuserinfo(None, userinfo)
-                client = self.clients.getByCID(cid)
-                if client:
-                    client.team = team
+            if not userinfo or self.splitUserInfo(userinfo).get('cl_guid') != cl_guid:
+                client.accountUnknown += 1
+                return
+            self.debug('%s has the account %s: authenticating him again', client.name, login)
+            team = client.team
+            client.disconnect()
+            self.OnClientuserinfo(None, userinfo)
+            joined = self.clients.getByCID(cid)
+            if joined:
+                joined.team = team
+        client.accountUnknown = 0
+
+    @staticmethod
+    def _accountMayExist(client):
+        """
+        Note a hint that this player has an account. It proves nothing, it only makes B3 ask the server again.
+        """
+        client.accountClaimed = True
+        client.accountUnknown = 1
+
+    def OnAccountvalidated(self, action, data, match=None):
+        # AccountValidated: 2 - louk - 6 - "basic"
+        client = self.getLineClient(data.split(' ', 1)[0], join=False)
+        if client and not client.bot:
+            self._accountMayExist(client)
+            if client.authed and self.time() - getattr(client, '_lastAuthRetry', 0) >= self._authRetryDelay:
+                self._askAccount(client)
 
 
 class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
@@ -803,6 +829,9 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         if bclient:
 
             client = self.clients.getByCID(bclient['cid'])
+            if client and self._isCutAnswer(action, client, bclient):
+                self.debug('slot %s: ignoring an incomplete answer about %s', bclient['cid'], client.name)
+                return None
             if client and self._disconnectReplacedClient(client, bclient, bot):
                 client = None
 
@@ -812,6 +841,8 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
                     if hasattr(client, 'gear') and k == 'gear' and client.gear != v:
                         self.queueEvent(b3.events.Event(self.getEventID('EVT_CLIENT_GEAR_CHANGE'), v, client))
                 self.updateClientFromUserinfo(client, bclient)
+                if bclient.get('authl') and not client.accountClaimed:
+                    self._accountMayExist(client)
                 self.retryAuth(client)
             else:
                 # make a new client
@@ -821,7 +852,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
                     guid = 'unknown'
 
                 # the Frozen Sand account decides who the player is: only the server's answer counts, never the 'authl'
-                # key of the userinfo, which the player can write himself
+                # key of the userinfo, which the player can write himself. That key is only a reason to ask again
                 auth_info = self.queryClientFrozenSandAccount(bclient['cid'], bclient.get('name', ''),
                                                               bclient.get('cl_guid'))
                 fsa = auth_info.get('login', None)
@@ -874,7 +905,8 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
                     guid = guid[:-d] + i[0] + i[1]
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'], bot=bot, guid=guid, pbid=fsa,
-                                       cl_guid=bclient.get('cl_guid'))
+                                       cl_guid=bclient.get('cl_guid'), joinTime=self.time(),
+                                       accountClaimed=bool(bclient.get('authl')))
 
         return None
 

@@ -50,6 +50,7 @@ class GameServer(object):
         self.version = version
         self.players = players
         self.sent = []
+        self.cut = False  # whether the last packet of the dumpuser answers is lost
 
     def write(self, cmd, *_, **__):
         self.sent.append(cmd)
@@ -67,7 +68,7 @@ class GameServer(object):
                 return 'Player %s is not on the server\n' % slot
             name, guid, ip, _ = self.players[slot]
             return 'userinfo\n--------\n' + ''.join('%-20s%s\n' % kv for kv in (
-                ('ip', ip + ':27960'), ('name', name), ('cl_guid', guid)))
+                ('ip', ip + ':27960'), ('name', name), ('cl_guid', guid)) if kv[0] != 'cl_guid' or not self.cut)
         return ''
 
 
@@ -461,6 +462,39 @@ class Test_bans(IourtTestCase):
                 self.assertIsNone(parser.clients.getByCID('3'))
 
 
+class Test_answer_without_cl_guid(IourtTestCase):
+
+    def join_admin(self, parser):
+        parser.pluginsStarted()
+        joe = parser.clients.getByCID('2')
+        joe.groupBits = 128
+        joe.save()
+        parser.server.cut = True
+        return joe
+
+    def test_same_address(self):
+        for parser in self.each(Test_connected_players.PLAYERS):
+            joe = self.join_admin(parser)
+            parser.unpause()
+            self.assertIs(joe, parser.clients.getByCID('2'))
+            self.assertEqual((True, GUID_JOE, 128), (joe.authed, joe.guid, joe.groupBits))
+
+    def test_other_address(self):
+        for parser in self.each(Test_connected_players.PLAYERS):
+            joe = self.join_admin(parser)
+            parser.OnClientuserinfo(None, r'2 \ip\9.9.9.9:27960\name\Joe')
+            self.assertIsNot(joe, parser.clients.getByCID('2'))
+            self.assertEqual(0, parser.clients.getByCID('2').maxLevel)
+
+    def test_log_line(self):
+        # it is complete: this is another player behind the same address
+        for parser in self.each(Test_connected_players.PLAYERS):
+            joe = self.join_admin(parser)
+            parser.parseLine(r'ClientUserinfo: 2 \ip\1.2.3.4:27960\name\Joe')
+            self.assertIsNot(joe, parser.clients.getByCID('2'))
+            self.assertEqual(0, parser.clients.getByCID('2').maxLevel)
+
+
 class Test_sync(IourtTestCase):
 
     def test_no_answer_is_not_an_empty_server(self):
@@ -646,6 +680,26 @@ class Test_chat_line(IourtTestCase):
                     self.admin_joins(parser)
                     self.assertEqual(1, len(self.events(parser, line)), line)
 
+    def test_join_lines_lost(self):
+        for parser in self.each():
+            self.impostor_kicked_and_admin_on_his_slot(parser)
+            line = 'say: 5 Boss: !hi'
+            self.assertIsNone(self.speaker(parser, line))
+            # WHEN the server shows him soon after, THEN there may still be old lines to read
+            self.now += 59
+            parser.clients.sync()
+            self.assertIsNone(self.speaker(parser, line))
+            # WHEN later, but without a clear answer
+            self.now += 1
+            parser.server.cut = True
+            parser.clients.sync()
+            self.assertIsNone(self.speaker(parser, line))
+            parser.server.cut = False
+            parser.clients.sync()
+            # THEN
+            self.assertEqual(('5', 'Boss'), self.speaker(parser, line))
+            self.assertEqual(100, parser.clients.getByCID('5').maxLevel)
+
     def test_after_a_pause(self):
         for parser in self.each():
             self.impostor_kicked_and_admin_on_his_slot(parser)
@@ -691,6 +745,7 @@ class Test_frozen_sand_account_of_a_delayed_log(IourtTestCase):
             self.now = 1000
             parser.time = lambda: self.now
             self.accounts = {}
+            self.names = {}  # those the game changed
             original = parser.write
             parser.write = lambda cmd, *a, **kw: self.whois(parser, cmd) or original(cmd, *a, **kw)
             Client(console=parser, name='Boss', guid=GUID_JOE, pbid='bossfsa', groupBits=128).save()
@@ -703,7 +758,7 @@ class Test_frozen_sand_account_of_a_delayed_log(IourtTestCase):
         slot = cmd.split()[1]
         if slot not in parser.server.players:
             return 'Client %s is not active.' % slot
-        name = parser.server.players[slot][0]
+        name = self.names.get(slot, parser.server.players[slot][0])
         if slot in self.accounts:
             return 'auth: id: %s - name: ^7%s - login: %s - notoriety: serious - level: -1  \n' % (
                 slot, name, self.accounts[slot])
@@ -749,6 +804,100 @@ class Test_frozen_sand_account_of_a_delayed_log(IourtTestCase):
             self.now += 60
             parser.parseLine('ClientBegin: 3')
             self.assertEqual([], parser.server.sent)
+
+    AUTHL = r'\authl\bossfsa\authc\2708'
+
+    def join_before_validation(self, parser, extra=''):
+        """
+        The admin joins with a new cl_guid, and the server does not know his account yet.
+        """
+        parser.server.players['3'] = ('Boss', GUID_JACK, '9.9.9.9', 'RED')
+        parser.parseLine(r'ClientUserinfo: 3 \ip\9.9.9.9:27960\name\Boss\cl_guid' + '\\' + GUID_JACK + extra)
+        self.assertEqual(0, parser.clients.getByCID('3').maxLevel)
+        self.now += 5
+
+    def assertBoss(self, parser):
+        boss = parser.clients.getByCID('3')
+        self.assertEqual((True, 100, 'bossfsa'), (boss.authed, boss.maxLevel, boss.pbid))
+
+    def test_account_validated_line(self):
+        for parser in self.each():
+            self.join_before_validation(parser)
+            self.accounts['3'] = 'bossfsa'
+            parser.parseLine('AccountValidated: 3 - bossfsa - 6 - "basic"')
+            self.assertBoss(parser)
+
+    def test_account_validated_line_is_only_a_hint(self):
+        for parser in self.each():
+            self.join_before_validation(parser)
+            for _ in range(10):
+                parser.parseLine('AccountValidated: 3 - bossfsa - 6 - "basic"')
+            self.assertEqual(0, parser.clients.getByCID('3').maxLevel)
+            # and it does not cause a query each time
+            self.assertEqual(3, parser.server.sent.count('auth-whois 3'))
+            # WHEN the answer is about the player who is on the slot now
+            parser.server.players['3'] = ('Boss', GUID_JOE, '1.2.3.4', 'RED')
+            self.accounts['3'] = 'bossfsa'
+            self.now += 60
+            parser.parseLine('AccountValidated: 3 - bossfsa - 6 - "basic"')
+            self.assertEqual((GUID_JACK, 0), (parser.clients.getByCID('3').guid, parser.clients.getByCID('3').maxLevel))
+            # WHEN there is nobody
+            parser.parseLine('AccountValidated: 7 - bossfsa - 6 - "basic"')
+
+    def test_account_claimed_in_the_userinfo_and_validated_later(self):
+        for later in (False, True):
+            for parser in self.each():
+                self.join_before_validation(parser, '' if later else self.AUTHL)
+                if later:
+                    parser.parseLine(r'ClientUserinfo: 3 \ip\9.9.9.9:27960\name\Boss\cl_guid' + '\\' + GUID_JACK + self.AUTHL)
+                self.accounts['3'] = 'bossfsa'
+                self.now += 60
+                parser.parseLine('ClientBegin: 3')
+                self.assertBoss(parser)
+
+    def test_false_claim(self):
+        for parser in self.each():
+            self.join_before_validation(parser, self.AUTHL)
+            del parser.server.sent[:]
+            for _ in range(10):
+                self.now += 60
+                parser.parseLine(r'ClientUserinfo: 3 \ip\9.9.9.9:27960\name\Boss\cl_guid' + '\\' + GUID_JACK + self.AUTHL)
+            self.assertEqual(0, parser.clients.getByCID('3').maxLevel)
+            self.assertEqual(3, parser.server.sent.count('auth-whois 3'))
+
+    def test_name_changed_by_the_game(self):
+        for parser in self.each():
+            parser.server.players['3'] = ('\x01', GUID_JACK, '9.9.9.9', 'RED')
+            self.names['3'] = 'UnnamedPlayer'
+            self.accounts['3'] = 'bossfsa'
+            self.join(parser, '\x01')
+            self.assertBoss(parser)
+
+    def test_other_player_between_the_answers(self):
+        for parser in self.each():
+            # GIVEN the admin leaves after the first answer and the player of the line comes back
+            parser.server.players['3'] = ('Boss', GUID_JOE, '1.2.3.4', 'RED')
+            self.accounts['3'] = 'bossfsa'
+            write = parser.write
+
+            def then_changes(cmd, *args, **kwargs):
+                answer = write(cmd, *args, **kwargs)
+                if cmd == 'auth-whois 3':
+                    parser.server.players['3'] = ('Boss', GUID_JACK, '9.9.9.9', 'RED')
+                    self.accounts.clear()
+                return answer
+            parser.write = then_changes
+            self.assertEqual((0, ''), (self.join(parser, 'Boss').maxLevel, parser.clients.getByCID('3').pbid))
+
+    def test_cut_answer_when_the_account_is_known_later(self):
+        for parser in self.each():
+            self.join_before_validation(parser)
+            client = parser.clients.getByCID('3')
+            self.accounts['3'] = 'bossfsa'
+            parser.server.cut = True
+            parser.parseLine('AccountValidated: 3 - bossfsa - 6 - "basic"')
+            self.assertIs(client, parser.clients.getByCID('3'))
+            self.assertTrue(client.authed)
 
     def test_server_which_never_answers(self):
         for parser in self.each():

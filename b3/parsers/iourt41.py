@@ -57,6 +57,8 @@ class Iourt41Parser(AbstractParser):
     _authRetryDelay = 10  # seconds
     _chatQueryDelay = 5  # seconds between two rcon queries caused by the chat lines of a slot
 
+    _logPlayerRecovery = 60  # seconds, see _recoverLogPlayer
+
     # the only cl_guid the game writes: an MD5 sum. A player can send anything, like the address of someone else
     _reClGuid = re.compile(r'[0-9A-F]{32}', re.IGNORECASE)
 
@@ -425,6 +427,21 @@ class Iourt41Parser(AbstractParser):
         client.disconnect()
         return True
 
+    def _isCutAnswer(self, action, client, bclient):
+        """
+        Tell whether a userinfo which rcon gave for the slot of this client has lost its end: the cl_guid is missing, but
+        the address is his. The game log has complete lines: there he would be another player.
+        """
+        return not action and not client.bot and not bclient.get('cl_guid') and bool(vars(client).get('cl_guid')) \
+            and bool(client.ip) and bclient.get('ip') == client.ip
+
+    def _isOnSlot(self, cid, cl_guid):
+        """
+        Tell whether the server confirms that the player with this cl_guid is on the slot now.
+        """
+        userinfo = self.queryClientUserInfoByCid(cid) if cl_guid else None
+        return bool(userinfo) and self.splitUserInfo(userinfo).get('cl_guid') == cl_guid
+
     def unpause(self):
         """
         Unpause B3 log parsing.
@@ -527,6 +544,20 @@ class Iourt41Parser(AbstractParser):
         player = self._logPlayers.get(client.cid)
         return player is None or player == (vars(client).get('cl_guid', client.guid) or client.ip)
 
+    def _recoverLogPlayer(self, client):
+        """
+        Let the log lines count again for a player whose join lines are missing in the log. Only when the server shows him
+        long after B3 made his client: by then the old lines of the previous player are read.
+        """
+        now = self.time()
+        player = self._logPlayers.get(client.cid)
+        # not timeAdd: the storage replaces it with the time of his first visit
+        if self._isLogPlayer(client) or now - getattr(client, 'joinTime', now) < self._logPlayerRecovery:
+            return
+        if self._isOnSlot(client.cid, vars(client).get('cl_guid')) and self._logPlayers.get(client.cid) == player:
+            self.debug('slot %s: the log did not show that %s joined: reading his lines from now on', client.cid, client.name)
+            self._logPlayers.pop(client.cid, None)
+
     def getLineClient(self, cid, join=True):
         """
         Return the client whom a log line is about, or None. SECURITY: a line of a slot without client may be an old one
@@ -579,6 +610,9 @@ class Iourt41Parser(AbstractParser):
 
         if bclient:
             client = self.clients.getByCID(bclient['cid'])
+            if client and self._isCutAnswer(action, client, bclient):
+                self.debug('slot %s: ignoring an incomplete answer about %s', bclient['cid'], client.name)
+                return None
             if client and self._disconnectReplacedClient(client, bclient, bot):
                 client = None
             if client:
@@ -641,7 +675,7 @@ class Iourt41Parser(AbstractParser):
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],
                                        state=b3.STATE_ALIVE, guid=guid, bot=bot, data={'guid': guid},
-                                       cl_guid=bclient.get('cl_guid'))
+                                       cl_guid=bclient.get('cl_guid'), joinTime=self.time())
 
         return None
 
@@ -1238,6 +1272,8 @@ class Iourt41Parser(AbstractParser):
                         client.disconnect()
                 else:
                     self.debug('no-sync: no guid or ip found')
+                if str(cid) in mlist:
+                    self._recoverLogPlayer(client)
 
         return mlist
 

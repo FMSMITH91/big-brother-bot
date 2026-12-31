@@ -593,6 +593,9 @@ class Iourt43Parser(FrozenSandAccounts, Iourt41Parser):
         if bclient:
 
             client = self.clients.getByCID(bclient['cid'])
+            if client and self._isCutAnswer(action, client, bclient):
+                self.debug('slot %s: ignoring an incomplete answer about %s', bclient['cid'], client.name)
+                return None
             if client and self._disconnectReplacedClient(client, bclient, bot):
                 client = None
 
@@ -602,6 +605,8 @@ class Iourt43Parser(FrozenSandAccounts, Iourt41Parser):
                     if hasattr(client, 'gear') and k == 'gear' and client.gear != v:
                         self.queueEvent(b3.events.Event(self.getEventID('EVT_CLIENT_GEAR_CHANGE'), v, client))
                 self.updateClientFromUserinfo(client, bclient)
+                if bclient.get('authl') and not client.accountClaimed:
+                    self._accountMayExist(client)
                 self.retryAuth(client)
             else:
                 # make a new client
@@ -611,7 +616,7 @@ class Iourt43Parser(FrozenSandAccounts, Iourt41Parser):
                     guid = 'unknown'
 
                 # the Frozen Sand account decides who the player is: only the server's answer counts, never the 'authl'
-                # key of the userinfo, which the player can write himself
+                # key of the userinfo, which the player can write himself. That key is only a reason to ask again
                 auth_info = self.queryClientFrozenSandAccount(bclient['cid'], bclient.get('name', ''),
                                                               bclient.get('cl_guid'))
                 fsa = auth_info.get('login', None)
@@ -669,7 +674,8 @@ class Iourt43Parser(FrozenSandAccounts, Iourt41Parser):
                     guid = guid[:-d] + i[0] + i[1]
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'], bot=bot, guid=guid, pbid=fsa,
-                                       cl_guid=bclient.get('cl_guid'))
+                                       cl_guid=bclient.get('cl_guid'), joinTime=self.time(),
+                                       accountClaimed=bool(bclient.get('authl')))
 
         return None
 
