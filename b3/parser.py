@@ -909,10 +909,24 @@ class Parser(object):
         # sort remaining plugins according to their inclusion requirements: since the admin plugin is always loaded
         # first it is removed from the dependency sets (a plugin requiring 'admin' is otherwise reported as having a
         # missing dependency, the admin plugin not being part of the sorting)
+            already_required = list(plugin_required)
         self.bot('Sorting plugins according to their dependency tree...')
         sorted_list = [y for y in \
                         topological_sort([(x.name, set([r for r in x.clazz.requiresPlugins if r != 'admin'] + [z for z in \
+                # forget the requirements loaded for this plugin only: another plugin may still need them
+                plugin_required[:] = already_required
                             x.clazz.loadAfterPlugins if z in plugin_dict])) for x in plugin_list])]
+
+        # a listed plugin may have been discarded above: also discard the plugins which require it, and so on
+        while True:
+            names = set([x.name for x in plugin_list])
+            broken = [x for x in plugin_list if x.name != 'admin' and not names.issuperset(x.clazz.requiresPlugins)]
+            if not broken:
+                break
+            for x in broken:
+                self.error('Could not load plugin %s: it requires plugin(s) which could not be loaded: %s', x.name,
+                           ', '.join([r for r in x.clazz.requiresPlugins if r not in names]))
+                plugin_list.remove(x)
 
         for plugin_name in sorted_list:
             sorted_plugin_list.append(plugin_dict[plugin_name])

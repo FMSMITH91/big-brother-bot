@@ -23,7 +23,14 @@
 # ################################################################### #
 
 import logging
+import os
+import queue
+import shutil
+import tempfile
+import threading
+import time
 import unittest
+from unittest.mock import Mock
 from b3.clients import Client
 from b3.parser import Parser
 
@@ -391,3 +398,44 @@ class Test_alias_purge(unittest.TestCase):
         parser = self.parser('a year')
         parser.setupAliasPurge()
         self.assertFalse(parser.storage.purgeAliases.called)
+
+
+class Test_loadPlugins_requirements(unittest.TestCase):
+
+    def load(self, **plugins):
+        """
+        :param plugins: plugin name -> class body, all listed in b3.ini except those whose name starts with "auto"
+        """
+        from b3.config import CfgConfigParser, MainConfig
+        folder = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, folder)
+        for name, body in plugins.items():
+            with open(os.path.join(folder, name + '.py'), 'w') as f:
+                f.write('from b3.plugin import Plugin\nclass %sPlugin(Plugin):\n    requiresConfigFile = False\n'
+                        '    %s\n' % (name.title(), body))
+        with open(os.path.join(folder, 'admin.py'), 'w') as f:
+            f.write('from b3.plugin import Plugin\nclass AdminPlugin(Plugin):\n    requiresConfigFile = False\n')
+        config = CfgConfigParser(allow_no_value=True)
+        config.loadFromString('[b3]\nexternal_plugins_dir: %s\n[plugins]\nadmin:\n%s\n[plugins_custom_path]\n'
+                              'admin: %s\n' % (folder, '\n'.join('%s:' % n for n in plugins if n[:4] != 'auto'), folder))
+        parser = DummyParser()
+        parser.config = MainConfig(config)
+        parser.screen = Mock()
+        parser.storage = Mock(protocol='sqlite')
+        from b3.events import eventManager
+        parser.Events = eventManager
+        parser._handlers = {}
+        parser.loadPlugins()
+        return sorted(parser._plugins)
+
+    def test_plugin_requiring_a_discarded_one(self):
+        # xbase does not support this game: B3 used to stop with "cyclic or missing dependancy detected"
+        self.assertEqual(['admin', 'xother'], self.load(
+            xbase="requiresParsers = ['another game']", xchild="requiresPlugins = ['xbase']",
+            xgrandchild="requiresPlugins = ['admin', 'xchild']", xother='pass'))
+
+    def test_requirement_shared_with_a_discarded_plugin(self):
+        self.assertEqual(['admin', 'autoshared', 'xgood'], self.load(
+            autoshared='pass', xbad="requiresPlugins = ['autoshared', 'xmissing']",
+            xgood="requiresPlugins = ['autoshared']"))
+
