@@ -31,6 +31,7 @@ from b3.clients import Client
 from b3.events import Event
 from b3.functions import time2minutes
 from b3.parsers.iourt41 import Iourt41Parser
+from b3.parsers.iourt42 import Iourt42Client
 from b3.plugins.spamcontrol import SpamcontrolPlugin
 
 
@@ -38,141 +39,10 @@ __author__ = 'Courgette, Fenix, ptitbigorneau'
 __version__ = '0.2'
 
     
-class Iourt43Client(Client):
-
-    def auth_by_guid(self):
-        """
-        Authorize this client using his GUID.
-        """
-        self.console.debug("Auth by guid: %r", self.guid)
-        try:
-            return self.console.storage.getClient(self)
-        except KeyError as msg:
-            self.console.debug('User not found %s: %s', self.guid, msg)
-            return False
-
-    def auth_by_pbid(self):
-        """
-        Authorize this client using his PBID.
-        """
-        self.console.debug("Auth by FSA: %r", self.pbid)
-        clients_matching_pbid = self.console.storage.getClientsMatching(dict(pbid=self.pbid))
-        if len(clients_matching_pbid) > 1:
-            self.console.warning("Found %s client having FSA '%s'", len(clients_matching_pbid), self.pbid)
-            return self.auth_by_pbid_and_guid()
-        elif len(clients_matching_pbid) == 1:
-            self.id = clients_matching_pbid[0].id
-            # we may have a second client entry in database with current guid.
-            # we want to update our current client guid only if it is not the case.
-            try:
-                client_by_guid = self.console.storage.getClient(Iourt43Client(guid=self.guid))
-            except KeyError:
-                pass
-            else:
-                if client_by_guid.id != self.id:
-                    # so storage.getClient is able to overwrite the value which will make
-                    # it remain unchanged in database when .save() will be called later on
-                    self._guid = None
-            return self.console.storage.getClient(self)
-        else:
-            self.console.debug('Frozen Sand account [%s] unknown in database', self.pbid)
-            return False
-
-    def auth_by_pbid_and_guid(self):
-        """
-        Authorize this client using both his PBID and GUID.
-        """
-        self.console.debug("Auth by both guid and FSA: %r, %r", self.guid, self.pbid)
-        clients_matching_pbid = self.console.storage.getClientsMatching({'pbid': self.pbid, 'guid': self.guid})
-        if len(clients_matching_pbid):
-            self.id = clients_matching_pbid[0].id
-            return self.console.storage.getClient(self)
-        else:
-            self.console.debug("Frozen Sand account [%s] with guid '%s' unknown in database", self.pbid, self.guid)
-            return False
-
-    def auth(self):
-        """
-        The b3.clients.Client.auth method needs to be changed to fit the UrT4.2 (and later) authentication scheme.
-        In UrT4.2 (and later) :
-           * all connected players have a cl_guid
-           * some have a Frozen Sand account (FSA)
-        The FSA is a worldwide identifier while the cl_guid only identify a player on a given game server.
-        See http://forum.bigbrotherbot.net/urban-terror-4-2/urt-4-2-discussion/
-        """
-        if self.authed or not self.guid or self.authorizing:
-            return False
-
-        self.authorizing = True
-        guid = self.guid
-        before = {k: getattr(self, k) for k in ('_id', '_guid', '_pbid', '_groupBits', '_connections')}
-        try:
-            return self._authorize()
-        except Exception as e:
-            # typically a database error: it tells nothing about who this player is, so he is neither authenticated
-            # nor stored as a new player. The parser tries again later (see Iourt41Parser.retryAuth)
-            self.console.error("Auth failed for client %s", guid, exc_info=e)
-            self.authed = False
-            for k, v in before.items():
-                setattr(self, k, v)
-            self.refreshLevel()
-            return False
-        finally:
-            self.authorizing = False
-
-    def _authorize(self):
-        """
-        Find this client in the storage (or create him) and check his bans.
-        :raise Exception: when the storage cannot be queried
-        """
-        name = self.name
-        pbid = self.pbid
-        guid = self.guid
-        ip = self.ip
-
-        if not pbid and self.cid:
-            fsa_info = self.console.queryClientFrozenSandAccount(self.cid)
-            self.pbid = pbid = fsa_info.get('login', None)
-
-        self.console.verbose("Auth with %r", {'name': name, 'ip': ip, 'pbid': pbid, 'guid': guid})
-
-        # FSA will be found in pbid
-        if not self.pbid:
-            # auth with cl_guid only
-            in_storage = self.auth_by_guid()
-            # fix up corrupted data due to bug #162
-            if in_storage and in_storage.pbid == 'None':
-                in_storage.pbid = None
-        else:
-            # auth with FSA, fallback on auth with cl_guid only
-            in_storage = self.auth_by_pbid() or self.auth_by_guid()
-
-        if in_storage:
-            self.lastVisit = self.timeEdit
-            self.console.bot("Client found in the storage @%s: welcome back %s [FSA: '%s']", self.id, self.name, self.pbid)
-        else:
-            self.console.bot("Client not found in the storage %s [FSA: '%s'], create new", str(self.guid), self.pbid)
-
-        self.connections = int(self.connections) + 1
-        self.name = name
-        self.ip = ip
-        if pbid:
-            self.pbid = pbid
-        self.save()
-        self.authed = True
-
-        self.console.debug("Client authorized: %s [@%s] [GUID: '%s'] [FSA: '%s']", self.name, self.id, self.guid, self.pbid)
-
-        # check for bans
-        if self.numBans > 0:
-            ban = self.lastBan
-            if ban:
-                self.reBan(ban)
-                return False
-
-        self.refreshLevel()
-        self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
-        return self.authed
+class Iourt43Client(Iourt42Client):
+    """
+    UrT 4.3 authenticates players the way 4.2 does (guid and Frozen Sand account).
+    """
 
     def __str__(self):
         return "Client43<@%s:%s|%s:\"%s\":%s>" % (self.id, self.guid, self.pbid, self.name, self.cid)
