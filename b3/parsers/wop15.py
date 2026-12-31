@@ -474,19 +474,7 @@ class Wop15Parser(AbstractParser):
         :param info: The infostring to be parsed.
         """
         # 3 n\Dr.Schraube\t\0\model\padman/padsoldier_red\hmodel\padman/padsoldier_red\c1\4\c2\1\hc\100\w\0\l\0...
-        player_id, info = info.split(' ', 1)
-
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-
-        data = dict()
-        for o in options:
-            if o[0] not in self._userinfoIgnored:
-                data[o[0]] = o[1]
-
-        data['cid'] = player_id
+        data = self.splitUserInfo(info)
 
         if 'n' in data:
             data['name'] = data['n']

@@ -250,17 +250,7 @@ class Sof2Parser(AbstractParser):
         :param info: The infostring to be parsed.
         """
         # 0 \ip\145.99.135.000:-12553\cl_guid\XXXXD914662572D3649B94B1EA5F921\cl_punkbuster\0\details\5\name\xlr8or...
-        player_id, info = info.split(' ', 1)
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-        data = dict()
-        for o in options:
-            if o[0] not in self._userinfoIgnored:
-                data[o[0]] = o[1]
-
-        data['cid'] = player_id
+        data = self.splitUserInfo(info)
         if 'n' in data:
             data['name'] = data['n']
 

@@ -241,6 +241,18 @@ class AbstractParser(b3.parser.Parser):
     # own log lines overrides this.)
     _userinfoIgnored = frozenset(('guid', 'pbid'))
 
+    def splitUserInfo(self, info):
+        """
+        Split '<cid> \\key\\value\\key\\value...' into a dict (with 'cid'), without the keys only B3 may set.
+        """
+        cid, info = info.split(' ', 1)
+        if info[:1] != '\\':
+            info = '\\' + info
+        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
+        data = {k: v for k, v in options if k not in self._userinfoIgnored}
+        data['cid'] = cid  # the slot number: OnClientuserinfo looks the client up with it
+        return data
+
     def userinfoAttributes(self, bclient):
         """
         Return the entries of a parsed userinfo which may be stored on a Client.
@@ -260,19 +272,7 @@ class AbstractParser(b3.parser.Parser):
         :param info: The infostring to be parsed.
         """
         # 0 \g_password\none\cl_guid\0A337702493AF67BB0B0F8565CE8BC6C\cl_wwwDownload\1\name\thorn\rate\25000...
-        cid, info = info.split(' ', 1)
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-
-        data = {}
-        for o in options:
-            if o[0] not in self._userinfoIgnored:
-                data[o[0]] = o[1]
-
-        # the slot number: OnClientuserinfo looks the client up with it
-        data['cid'] = cid
+        data = self.splitUserInfo(info)
         if 'n' in data:
             data['name'] = data['n']
 

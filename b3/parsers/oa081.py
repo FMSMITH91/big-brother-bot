@@ -314,18 +314,7 @@ class Oa081Parser(AbstractParser):
         Parse an infostring.
         :param info: The infostring to be parsed.
         """
-        player_id, info = info.split(' ', 1)
-        # If userinfo not starting with \ character, prepend it to avoid breaking regex
-        if info[:1] != '\\':
-            info = '\\' + info
-
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-        data = dict()
-        for o in options:
-            if o[0] not in self._userinfoIgnored:
-                data[o[0]] = o[1]
-
-        data['cid'] = player_id
+        data = self.splitUserInfo(info)
         if 'n' in data:
             data['name'] = data['n']
 
