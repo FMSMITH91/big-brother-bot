@@ -22,8 +22,10 @@
 #                                                                     #
 # ################################################################### #
 
+import datetime
 import logging
 import os
+import time
 from textwrap import dedent
 
 from unittest.mock import Mock
@@ -794,3 +796,69 @@ class Test_sample_config(XlrstatsTestCase):
         with patch.object(XlrstatsPlugin, 'warning') as warning:
             self.init()
         self.assertEqual([], [c for c in warning.call_args_list if 'could not find' in str(c)])
+
+
+class Test_database_portability(XlrstatsTestCase):
+
+    def setUp(self):
+        XlrstatsTestCase.setUp(self)
+        self.init()
+
+    def test_history_snapshots(self):
+        # the date functions used were MySQL only
+        self.p.save_Stat(self.p.get_PlayerStats(FakeClient(self.console, name="P1", id=1, groupBits=1)))
+        now = datetime.datetime.now()
+        for table, snapshot in (('xlr_history_weekly', self.p._xlrstatsHistoryPlugin.snapshot_week),
+                                ('xlr_history_monthly', self.p._xlrstatsHistoryPlugin.snapshot_month)):
+            snapshot()
+            row = self.console.storage.query('SELECT * FROM %s WHERE client_id = 1' % table).getRow()
+            self.assertEqual((now.year, now.month, now.isocalendar()[1]), (row['year'], row['month'], row['week']))
+
+    def test_kill_bonus_ignores_inactive_players(self):
+        # GIVEN a very good player not seen for a year
+        old = FakeClient(self.console, name="Old", guid="oldguid", groupBits=1)
+        old.save()
+        self.console.storage.query('UPDATE clients SET time_edit = %s WHERE id = %s' % (int(time.time()) - 365 * 86400, old.id))
+        stats = self.p.get_PlayerStats(old)
+        stats.skill = 5000
+        self.p.save_Stat(stats)
+        # WHEN
+        self.p.calculateKillBonus()
+        # THEN
+        self.assertEqual(1.5, self.p.kill_bonus)
+
+    def test_queries_use_standard_quotes(self):
+        # "Ban" is a column name for PostgreSQL
+        queries = []
+        with patch.object(self.p, 'query', side_effect=lambda q: queries.append(q)):
+            self.p.doTopList('', Mock(), Mock())
+        self.assertNotIn('"', queries[0])
+        self.assertIn("'TempBan'", queries[0])
+
+
+class Test_world_client(XlrstatsTestCase):
+
+    def test_enemy_territory(self):
+        with logging_disabled():
+            self.console.clients.disconnect(self.console.clients[-1])
+            self.console.gameName = 'et'
+            world = self.console.clients.newClient('-1', name='World', guid='et:WORLD', pbid='WORLD', hide=True)
+        self.init()
+        self.assertEqual(world.id, self.p._world_clientid)
+
+    def test_game_without_world_client(self):
+        with logging_disabled():
+            self.console.clients.disconnect(self.console.clients[-1])
+        self.init()
+        self.assertIsNone(self.p._world_clientid)
+        self.assertIsNone(self.p.get_PlayerAnon())
+        # startup went through
+        self.assertIsNotNone(self.p._ctimePlugin)
+        # and skills are still corrected
+        p1 = FakeClient(self.console, name="P1", guid="P1_GUID", groupBits=1)
+        p1.save()
+        player = self.p.get_PlayerStats(p1)
+        player.kills, player.skill = 200, 3000
+        self.p.save_Stat(player)
+        self.p.correctStats()
+        self.assertAlmostEqual(1100, self.p.get_PlayerStats(p1).skill, 1)
