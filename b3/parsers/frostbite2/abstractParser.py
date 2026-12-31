@@ -1251,7 +1251,7 @@ class AbstractParser(b3.parser.Parser):
                 matching_maps = mapList.getByName(map_id)
 
             if len(matching_maps):
-                nextMapListIndex = list(matching_maps.keys())[0]
+                nextMapListIndex = next(iter(matching_maps))
                 target_gamemode_id = matching_maps[nextMapListIndex]['gamemode']
                 number_of_rounds = matching_maps[nextMapListIndex]['num_of_rounds']
             else:
