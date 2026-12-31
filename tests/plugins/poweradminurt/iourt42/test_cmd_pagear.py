@@ -219,12 +219,15 @@ pagear-gear: 20
         # GIVEN
         self.given_forbidden_weapon_are("1234")
         self.p.onStartup()
+        self.given_forbidden_weapon_are(G_NEGEV_LMG)
         # WHEN
         self.superadmin.says("!gear reset")
         # THEN
         self.assert_set_gear('1234')
 
     def test_all(self):
+        # GIVEN
+        self.given_forbidden_weapon_are(G_NEGEV_LMG)
         # WHEN
         self.superadmin.says("!gear all")
         # THEN
@@ -234,7 +237,13 @@ pagear-gear: 20
         # WHEN
         self.superadmin.says("!gear none")
         # THEN
-        self.assert_set_gear(G_ALL)
+        self.assert_set_gear("".join(sorted(G_ALL)))
+
+    def test_preset_then_exceptions(self):
+        # WHEN
+        self.superadmin.says("!gear none +de +sr8")
+        # THEN
+        self.assert_set_gear("".join(sorted(set(G_ALL) - {G_50_DESERT_EAGLE, G_SR8})))
 
     def test_unknown_weapon(self):
         # WHEN

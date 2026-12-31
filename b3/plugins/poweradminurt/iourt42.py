@@ -328,7 +328,7 @@ class Poweradminurt42Plugin(Poweradminurt41Plugin):
             # set a predefined gear
             if cleaned_data in list(self._gears.keys()):
                 gear_set.clear()
-                gear_set.add(self._gears[cleaned_data])
+                gear_set.update(self._gears[cleaned_data])
                 return
 
             # add a specific weapon to the current gear string

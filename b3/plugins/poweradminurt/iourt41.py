@@ -747,7 +747,7 @@ class Poweradminurt41Plugin(b3.plugin.Plugin):
 
         # distribute nonforced players
         random.shuffle(nonforced)
-        n = (len(nonforced) + len(blue) + len(red)) // 2 - len(blue)
+        n = max(0, (len(nonforced) + len(blue) + len(red)) // 2 - len(blue))
         blue.extend(nonforced[:n])
         red.extend(nonforced[n:])
         return blue, red
@@ -1652,7 +1652,7 @@ class Poweradminurt41Plugin(b3.plugin.Plugin):
             client.message('^7Invalid data, try !help paforce')
             return
 
-        if not len(args[1]):
+        if not args[1]:
             client.message('^7Missing data, try !help paforce')
             return
 

@@ -32,7 +32,7 @@ class Poweradminurt43Plugin(Poweradminurt41Plugin):
 
     requiresParsers = ['iourt43']
 
-    _gears = {'none': 'FGHIJKLMNZacefghigklOQRSTUVWX', 'all': '', 'reset': ''}
+    _gears = {'none': 'FGHIJKLMNZacefghijklOQRSTUVWX', 'all': '', 'reset': ''}
     _weapons = {'ber': 'F', 'de': 'G', 'glo': 'f', 'colt': 'g', 'spas': 'H', 'mp5': 'I', 'ump': 'J', 'mac': 'h',
                 'hk': 'K', 'lr': 'L', 'g36': 'M', 'psg': 'N', 'sr8': 'Z', 'ak': 'a', 'neg': 'c', 'm4': 'e', 'he': 'O',
                 'smo': 'Q', 'vest': 'R', 'hel': 'W', 'sil': 'U', 'las': 'V', 'med': 'T', 'nvg': 'S', 'ammo': 'X',
@@ -370,7 +370,7 @@ class Poweradminurt43Plugin(Poweradminurt41Plugin):
             # set a predefined gear
             if cleaned_data in list(self._gears.keys()):
                 gear_set.clear()
-                gear_set.add(self._gears[cleaned_data])
+                gear_set.update(self._gears[cleaned_data])
                 return
 
             # add a specific weapon to the current gear string
