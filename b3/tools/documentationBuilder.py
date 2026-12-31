@@ -284,12 +284,11 @@ class DocBuilder:
         dsn = splitDSN(self._outputUrl)
         if dsn['protocol'] == 'ftp':
             self._console.debug('AUTODOC: uploading to FTP server %s' % dsn['host'])
-            ftp = FTP(dsn['host'], dsn['user'], passwd=dsn['password'])
-            ftp.cwd(os.path.dirname(dsn['path']))
-            ftpfile = io.StringIO()
-            ftpfile.write(text)
-            ftpfile.seek(0)
-            ftp.storbinary('STOR ' + os.path.basename(dsn['path']), ftpfile)
+            with FTP() as ftp:
+                ftp.connect(dsn['host'], dsn['port'])
+                ftp.login(dsn['user'] or '', dsn['password'] or '')
+                ftp.cwd(os.path.dirname(dsn['path']))
+                ftp.storbinary('STOR ' + os.path.basename(dsn['path']), io.BytesIO(text.encode('utf-8')))
         elif dsn['protocol'] == 'file':
             path = getWritableFilePath(dsn['path'], True)
             self._console.debug('AUTODOC: writing to %s', path)
