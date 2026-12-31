@@ -302,14 +302,25 @@ def patch_b3_clients():
         if self.authed or not self.guid or self.authorizing:
             return False
         self.authorizing = True
+        self._authFailed = False
+        name, exact_name, ip, pbid = self.name, self._exactName, self.ip, self.pbid
         try:
             return cod4Authorize(self)
+        except Exception as e:
+            # most likely the database: neither a new record nor an unchecked ban for a player it did not answer about.
+            # A later auth() starts again with what the game server said about him.
+            self.console.error('Could not authenticate client [%s] %s', self.cid, name, exc_info=e)
+            self.authed = False
+            self._authFailed = True
+            self._name, self._exactName, self._ip, self._pbid = name, exact_name, ip, pbid
+            return False
         finally:
             # a database error must not leave the client unable to authenticate for the rest of the session
             self.authorizing = False
 
     def cod4Authorize(self):
         name = self.name
+        exact_name = self._exactName
         ip = self.ip
         pbid = self.pbid
         try:
@@ -317,10 +328,6 @@ def patch_b3_clients():
         except KeyError as msg:
             self.console.debug('User not found %s: %s', self.guid, msg)
             inStorage = False
-        except Exception as e:
-            # not "unknown player": he must not get a new record because the database did not answer
-            self.console.error('Auth self.console.storage.getClient(client) - %s' % self, exc_info=e)
-            return False
 
         #lastVisit = None
         if inStorage:
@@ -333,6 +340,7 @@ def patch_b3_clients():
 
         self.connections = int(self.connections) + 1
         self.name = name
+        self._exactName = exact_name  # getClient() put the stored name, which has no colours
         self.ip = ip
         self.save()
         self.authed = True

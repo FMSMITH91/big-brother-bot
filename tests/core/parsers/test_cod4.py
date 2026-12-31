@@ -27,7 +27,7 @@ from unittest.mock import Mock, patch, ANY
 from mockito import mock, when, any as anything
 import unittest
 from tests.core.parsers.cod_auth_helpers import CodAuthMixin
-from b3.clients import Client
+from b3.clients import Client, ClientBan
 from b3.config import XmlConfigParser
 from b3.fake import FakeClient
 from b3.parsers.cod4 import Cod4Parser
@@ -130,8 +130,41 @@ class Test_cod4ClientAuthMethod(Cod4TestCase):
         with patch.object(self.console, "error") as error_mock:
             joe.auth()
         # THEN
-        error_mock.assert_called_with('Auth self.console.storage.getClient(client) - Client<@0:joe_guid|:"Joe":None>',
-                                   exc_info=ANY)
+        error_mock.assert_called_with('Could not authenticate client [%s] %s', None, 'Joe', exc_info=ANY)
+        self.assertFalse(joe.authed)
+
+    def test_colours_are_kept(self):
+        # chat lines have the coloured name; the storage has it without colours
+        Client(console=self.console, name='Old', guid='joe_guid').save()
+        joe = Client(console=self.console, name='^1Joe', guid='joe_guid')
+        joe.auth()
+        self.assertTrue(joe.authed)
+        self.assertEqual('^1Joe^7', joe.exactName)
+
+    def test_database_error_during_the_ban_check(self):
+        # SECURITY: a player whose bans could not be read is not authenticated
+        from b3.parsers.cod4gr import Cod4grParser
+        from b3.parsers.cod6 import Cod6Parser
+        from b3.parsers.cod8 import Cod8Parser
+        for parser in (Cod4Parser, Cod4grParser, Cod6Parser, Cod8Parser):
+            Client.auth = original_client_auth
+            parser.__new__(parser)  # patches Client.auth
+            guid = parser.__name__.ljust(32, 'G')
+            joe = Client(console=self.console, name='^1Joe', guid=guid, ip='192.0.2.1')
+            joe.auth()
+            ClientBan(clientId=joe.id, adminId=0, timeExpire=-1, duration=-1, reason='x', timeAdd=self.console.time()).save(self.console)
+            joe = Client(console=self.console, name='^2New', guid=guid, ip='192.0.2.2')
+            joe.reBan = Mock()
+            with patch.object(self.console.storage, 'numPenalties', side_effect=Exception('lost connection')):
+                self.assertFalse(joe.auth(), parser)
+            self.assertFalse(joe.authed, parser)
+            self.assertTrue(joe._authFailed, parser)
+            self.assertFalse(joe.authorizing, parser)
+            self.assertEqual(('^2New^7', '192.0.2.2'), (joe.exactName, joe.ip), parser)
+            joe.reBan.assert_not_called()
+            joe.auth()
+            joe.reBan.assert_called_once()
+            self.assertFalse(joe._authFailed, parser)
 
 
 class Test_kickbyfullname(Cod4TestCase):
