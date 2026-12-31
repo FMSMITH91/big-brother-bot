@@ -133,6 +133,8 @@ class Parser(object):
     control = None  # b3.control.ControlServer: the local control socket (None unless b3::control_socket is set)
     type = None
     working = True  # whether B3 is running or not
+    _lastAuthRetry = 0
+    _authRetryInterval = 10  # seconds
     _reloadRequested = False  # set by SIGHUP: the main loop reloads the plugin configurations
     wrapper = None  # textwrapper instance
 
@@ -730,8 +732,27 @@ class Parser(object):
                 self.reloadPluginConfigs()
             except Exception as e:
                 self.error('Plugin configuration reload failed: %s', e)
+        self.retryFailedAuths()
         if reading and self.health:
             self.health.record_read()
+
+    def retryFailedAuths(self):
+        """
+        Authenticate the connected players whose authentication ended with an error (most likely a database outage):
+        their bans have not been checked. Players who are not authenticated for another reason (i.e. the game server has
+        not verified their guid yet) are left alone.
+        """
+        now = time.time()
+        if 0 <= now - self._lastAuthRetry < self._authRetryInterval:
+            return
+        self._lastAuthRetry = now
+        for client in self.clients.getList() if self.clients else ():
+            if client._authFailed and not client.authed:
+                self.debug('Trying again to authenticate %s', client.name)
+                try:
+                    client.auth()
+                except Exception as e:
+                    self.error('Could not authenticate %s: %s', client.name, e)
 
     def requestReload(self):
         """

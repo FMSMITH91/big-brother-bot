@@ -108,6 +108,7 @@ class Client(object):
     # PUB
     authed = False
     authorizing = False
+    _authFailed = False  # the last auth() ended with an error: Parser.runTick() calls it again
     bot = False
     cid = None
     connected = True
@@ -936,6 +937,7 @@ class Client(object):
         """
         if not self.authed and self.guid and not self.authorizing:
             self.authorizing = True
+            self._authFailed = False
 
             name, exactName, ip = self.name, self._exactName, self.ip
             try:
@@ -946,6 +948,7 @@ class Client(object):
                 self.console.error('Could not authenticate client [%s] %s: %s\n%s', self.cid, name, e,
                                    traceback.extract_tb(sys.exc_info()[2]))
                 self.authed = False
+                self._authFailed = True
                 self._name, self._exactName, self._ip = name, exactName, ip
                 return False
             finally:

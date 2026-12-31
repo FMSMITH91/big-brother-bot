@@ -26,7 +26,7 @@ import operator
 from b3.clients import Client, Group
 from unittest.mock import Mock, patch, ANY
 from b3 import TEAM_UNKNOWN, TEAM_RED, TEAM_BLUE
-from b3.clients import Alias, IpAlias
+from b3.clients import Alias, ClientBan, IpAlias
 import unittest
 from tests import B3TestCase
 
@@ -208,6 +208,42 @@ class Test_auth_database_errors(B3TestCase):
         with patch.object(self.console.storage, 'numPenalties', side_effect=OSError('database is locked')):
             self.assertFalse(self.client.auth())
         self.check_retry()
+
+    def join(self, cid, guid):
+        self.console.clients.newClient(cid, guid=guid, name=guid, ip='3.3.3.3')
+        return self.console.clients.getByCID(cid)
+
+    def test_main_loop_tries_again(self):
+        with patch.object(self.console.storage, 'getClient', side_effect=OSError('database is locked')):
+            client = self.join('5', 'knownguid')
+            client.auth()
+            self.console._lastAuthRetry = 0
+            self.console.runTick()  # still down
+        self.assertFalse(client.authed)
+        self.console.runTick()  # too early
+        self.assertFalse(client.authed)
+        self.console._lastAuthRetry = 0
+        self.console.runTick()
+        self.assertTrue(client.authed)
+        self.assertEqual(self.known_id, client.id)
+
+    def test_main_loop_checks_the_bans_after_an_outage(self):
+        ClientBan(clientId=self.known_id, adminId=0, reason='test', timeExpire=-1).save(self.console)
+        with patch.object(self.console.storage, 'numPenalties', side_effect=OSError('database is locked')):
+            client = self.join('5', 'knownguid')
+            client.auth()
+        self.console._lastAuthRetry = 0
+        with patch.object(client, 'reBan') as reBan:
+            self.console.runTick()
+        self.assertEqual(1, reBan.call_count)
+
+    def test_main_loop_leaves_unverified_players_alone(self):
+        client = self.join('5', 'unverified')
+        client.authed = False  # as BattlEye does until the server has verified the guid
+        self.console._lastAuthRetry = 0
+        with patch.object(client, 'auth') as auth:
+            self.console.runTick()
+        self.assertFalse(auth.called)
 
 
 class Test_Client_groups(B3TestCase):
