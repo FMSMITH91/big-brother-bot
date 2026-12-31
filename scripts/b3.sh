@@ -55,6 +55,7 @@ AUTO_RESTART="${B3_AUTORESTART:-1}" # will run b3 in auto-restart mode if set to
 DATE_FORMAT="%a, %b %d %Y - %r"     # data format to be used when logging console output
 LOG_ENABLED="${B3_LOG:-0}"          # if set to 1, will log console output to file
 DEVELOPER="${B3_DEV:-0}"            # if set to 1, will activate developer mode
+STOP_TIMEOUT="${B3_STOP_TIMEOUT:-30}" # seconds B3 is given to shut down before it gets killed
 USE_COLORS="1"                      # if set to 1, will make use of bash color codes in the console output
 
 ### DO NOT MODIFY!!!
@@ -293,7 +294,31 @@ function b3_start() {
     fi
 }
 
-# @name process_start
+# @name b3_terminate
+# @description Ask the B3 running in the screen with the given PID to shut down, and wait until its processes are gone.
+#              Closing the screen is not enough: it only hangs up the terminal, and B3 takes SIGHUP as a request to
+#              reload the plugin configurations. In auto-restart mode the process in the screen forwards SIGTERM to the
+#              B3 it restarts. What still runs after STOP_TIMEOUT seconds is killed: a second B3 must never be started
+#              next to it.
+function b3_terminate() {
+    local MAIN="$(pgrep -P "${1}")"
+    if [ -z "${MAIN}" ]; then
+        return 0
+    fi
+    local PIDS="${MAIN} $(pgrep -P "${MAIN//$'\n'/,}")"
+    kill -TERM ${MAIN} 2>/dev/null
+    for (( i = 0; i < STOP_TIMEOUT; i++ )); do
+        if ! kill -0 ${PIDS} 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    p_out "^3WARNING^0: B3 did not shut down within ${STOP_TIMEOUT} seconds: killing it"
+    kill -KILL ${PIDS} 2>/dev/null
+    sleep 1
+}
+
+# @name b3_stop
 # @description Main B3 instance shutdown function.
 function b3_stop() {
 
@@ -315,13 +340,16 @@ function b3_stop() {
         return 1
     fi
 
-    # close the screen (and thus the process running inside)
     local PID="$(cat ${PID_FILE})"
     local UPTIME="$(b3_uptime ${PID_FILE})"
     local SCREEN="${COMMON_PREFIX}${B3}"
-    screen -S "${PID}.${SCREEN}" -X quit &
+    b3_terminate "${PID}"
 
-    sleep 1
+    # B3 ended and its screen with it: close the screen when it did not
+    if kill -0 "${PID}" 2>/dev/null; then
+        screen -S "${PID}.${SCREEN}" -X quit &
+        sleep 1
+    fi
 
     # check for proper B3 shutdown
     b3_is_running "${B3}" "${CONFIG_FILE}"

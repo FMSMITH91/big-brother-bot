@@ -169,8 +169,8 @@ class Test_windows_installer(unittest.TestCase):
         self.assertNotIn('pause', build_installer.LAUNCHER)
 
 
-@unittest.skipUnless(sys.platform.startswith('linux') and all(shutil.which(c) for c in ('bash', 'ps', 'pkill')),
-                     'needs bash, ps and pkill')
+@unittest.skipUnless(sys.platform.startswith('linux') and all(shutil.which(c) for c in ('bash', 'ps', 'pgrep')),
+                     'needs bash, ps and pgrep')
 class Test_b3_sh(unittest.TestCase):
 
     def setUp(self):
@@ -180,16 +180,31 @@ class Test_b3_sh(unittest.TestCase):
             os.makedirs(os.path.join(self.root, folder))
         shutil.copy(os.path.join(ROOT, 'scripts', 'b3.sh'), os.path.join(self.root, 'scripts'))
         self.write('b3/conf/b3_tdm.ini', '[b3]\n')
-        # like the real one: with --restart, a parent process runs the bot in a child process
-        self.write('b3_run.py', 'import subprocess, sys, time\n'
-                                'if "--restart" in sys.argv:\n'
-                                '    sys.exit(subprocess.call([sys.executable, __file__] + sys.argv[2:]))\n'
-                                'time.sleep(40)\n')
-        # screen -DmS <name> <command> runs the command in a child process, screen -S <pid>.<name> -X quit ends it
+        # like the real one: with --restart, a parent process runs the bot in a child process and forwards SIGTERM to it.
+        # SIGHUP does not end it, SIGTERM does after a while
+        self.write('b3_run.py', """
+import os, signal, subprocess, sys, time
+signal.signal(signal.SIGHUP, lambda *args: None)
+if "--restart" in sys.argv:
+    child = subprocess.Popen([sys.executable, __file__] + [a for a in sys.argv[1:] if a != "--restart"])
+    signal.signal(signal.SIGTERM, lambda *args: child.terminate())
+    sys.exit(child.wait())
+def term(*args):
+    if not os.environ.get("HANG"):
+        time.sleep(1.5)
+        open(os.environ["HOME"] + "/clean", "a").write("x")
+        os._exit(0)
+signal.signal(signal.SIGTERM, term)
+open(os.environ["HOME"] + "/pids", "a").write("%d " % os.getpid())
+end = time.time() + 40
+while time.time() < end:
+    time.sleep(1)
+""")
+        # screen -DmS <name> <command> runs the command in a child process, screen -S <pid>.<name> -X quit hangs up
         self.write('bin/screen', '#!/bin/bash\n'
                                  'if [ "$1" = -DmS ]; then\n'
                                  '    shift 2; "$@" & child=$!\n'
-                                 "    trap 'pkill -P $child; kill $child; exit' TERM; wait\n"
+                                 "    trap 'kill -HUP $child; exit' TERM; wait\n"
                                  'else kill "${2%%.*}"; fi\n')
         self.write('bin/sleep', '#!/bin/bash\nexec "%s" 1\n' % shutil.which('sleep'))
         self.write('bin/bc', '#!/bin/bash\ncat\n')
@@ -204,7 +219,8 @@ class Test_b3_sh(unittest.TestCase):
         env = dict(os.environ, HOME=self.root, B3_PYTHON=sys.executable, B3_DEV='1' if os.getuid() == 0 else '0',
                    PATH=os.path.join(self.root, 'bin') + os.pathsep + os.environ['PATH'])
         env.update(variables)
-        with open(os.path.join(self.root, 'output'), 'w+') as output:  # not a pipe: the started B3 keeps it open
+        # not a pipe: the started B3 keeps it open (and may still write to it, hence a new file every time)
+        with tempfile.TemporaryFile('w+', dir=self.root) as output:
             subprocess.call(list(prefix) + ['bash', os.path.join(self.root, 'scripts', 'b3.sh'), command, 'tdm'],
                             env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, timeout=30)
             output.seek(0)
@@ -218,6 +234,33 @@ class Test_b3_sh(unittest.TestCase):
             self.assertIn('already running', self.b3_sh('start', B3_AUTORESTART=restart))
             self.assertIn('B3[tdm] stopped', self.b3_sh('stop', B3_AUTORESTART=restart))
             self.assertIn('B3[tdm] OFFLINE', self.b3_sh('status', B3_AUTORESTART=restart))
+
+    def running(self):
+        with open(os.path.join(self.root, 'pids')) as f:
+            pids = f.read().split()
+        self.assertTrue(pids)
+        alive = [pid for pid in pids if os.path.exists('/proc/%s' % pid)]
+        for pid in alive:
+            self.addCleanup(subprocess.call, ['kill', '-KILL', pid], stderr=subprocess.DEVNULL)
+        return alive
+
+    def test_stop_ends_b3_properly(self):
+        for n, restart in enumerate(('1', '0'), 1):
+            self.b3_sh('start', B3_AUTORESTART=restart)
+            self.assertEqual(1, len(self.running()))
+            self.assertIn('B3[tdm] stopped', self.b3_sh('stop', B3_AUTORESTART=restart))
+            self.assertEqual([], self.running())
+            with open(os.path.join(self.root, 'clean')) as f:
+                self.assertEqual('x' * n, f.read())
+
+    def test_stop_kills_a_b3_which_hangs(self):
+        for restart in ('1', '0'):
+            self.b3_sh('start', B3_AUTORESTART=restart, HANG='1')
+            self.assertEqual(1, len(self.running()))
+            output = self.b3_sh('stop', B3_AUTORESTART=restart, B3_STOP_TIMEOUT='2')
+            self.assertIn('did not shut down within 2 seconds', output)
+            self.assertIn('B3[tdm] stopped', output)
+            self.assertEqual([], self.running())
 
     def test_old_python_is_refused(self):
         self.write('bin/python2', '#!/bin/bash\n[ "$1" = -V ] && echo Python 2.7.18; exit 1\n')
