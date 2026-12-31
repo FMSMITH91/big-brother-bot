@@ -460,7 +460,11 @@ class Iourt43Parser(FrozenSandAccounts, Iourt41Parser):
         if self.spamcontrolPlugin:
             self.patch_spamcontrolPlugin()
         # authenticate the players who are already connected and get their teams
-        Iourt41Parser.pluginsStarted(self)
+        self._accountsOfAll = self.queryAllFrozenSandAccount()
+        try:
+            Iourt41Parser.pluginsStarted(self)
+        finally:
+            self._accountsOfAll = {}
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -675,7 +679,7 @@ class Iourt43Parser(FrozenSandAccounts, Iourt41Parser):
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'], bot=bot, guid=guid, pbid=fsa,
                                        cl_guid=bclient.get('cl_guid'), joinTime=self.time(),
-                                       accountClaimed=bool(bclient.get('authl')))
+                                       accountClaimed=bool(bclient.get('authl')), accountAnswer=auth_info)
 
         return None
 

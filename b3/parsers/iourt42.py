@@ -46,6 +46,9 @@ class Iourt42Client(Client):
     # whether something hints at an account: the server may confirm it only some time after he joined
     accountClaimed = False
 
+    # the answer about his account when he joined, used once
+    accountAnswer = None
+
     def auth_by_guid(self):
         """
         Authorize this client using his GUID.
@@ -137,8 +140,10 @@ class Iourt42Client(Client):
         ip = self.ip
 
         if not pbid and self.cid:
-            fsa_info = self.console.queryClientFrozenSandAccount(self.cid, self.exactName,
-                                                                 vars(self).get('cl_guid', guid))
+            fsa_info, self.accountAnswer = self.accountAnswer, None
+            if not fsa_info:
+                fsa_info = self.console.queryClientFrozenSandAccount(self.cid, self.exactName,
+                                                                     vars(self).get('cl_guid', guid))
             self.pbid = pbid = fsa_info.get('login', None)
             self.accountUnknown = 0 if pbid or ('login' in fsa_info and not self.accountClaimed) else 1
 
@@ -199,6 +204,7 @@ class FrozenSandAccounts(object):
     What the UrT 4.2 and later parsers do with the Frozen Sand accounts.
     """
     _accountTries = 3
+    _accountsOfAll = {}  # {slot: answer} while the players who are already connected join, see pluginsStarted
 
     # /rcon auth-whois replies patterns
     # 'auth: id: 0 - name: ^7Courgette - login: courgette - notoriety: serious - level: -1  \n'
@@ -225,6 +231,16 @@ class FrozenSandAccounts(object):
         game may have changed it. Without account the name must be his.
         :return: The answer, {} when it is unknown whether the player has an account
         """
+        early = self._accountsOfAll.pop(str(cid), None) if name is not None and self._accountsOfAll else None
+        if early:
+            # one query for all, sent before the dumpuser which gave the cl_guid: with an account only the second answer
+            # is missing
+            if not early['login']:
+                if self.sameName(early['name'], name):
+                    return early
+            elif cl_guid and self.queryClientFrozenSandAccount(cid).get('login') == early['login']:
+                return early
+
         data = self.write('auth-whois %s' % cid)
         if not data:
             return dict()
@@ -697,7 +713,11 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         if self.spamcontrolPlugin:
             self.patch_spamcontrolPlugin()
         # authenticate the players who are already connected and get their teams
-        Iourt41Parser.pluginsStarted(self)
+        self._accountsOfAll = self.queryAllFrozenSandAccount()
+        try:
+            Iourt41Parser.pluginsStarted(self)
+        finally:
+            self._accountsOfAll = {}
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -906,7 +926,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'], bot=bot, guid=guid, pbid=fsa,
                                        cl_guid=bclient.get('cl_guid'), joinTime=self.time(),
-                                       accountClaimed=bool(bclient.get('authl')))
+                                       accountClaimed=bool(bclient.get('authl')), accountAnswer=auth_info)
 
         return None
 

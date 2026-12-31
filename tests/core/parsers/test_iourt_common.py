@@ -751,11 +751,14 @@ class Test_frozen_sand_account_of_a_delayed_log(IourtTestCase):
             Client(console=parser, name='Boss', guid=GUID_JOE, pbid='bossfsa', groupBits=128).save()
             yield parser
 
-    def whois(self, parser, cmd):
+    def whois(self, parser, cmd, sent=True):
         if not cmd.startswith('auth-whois '):
             return None
-        parser.server.sent.append(cmd)
+        if sent:
+            parser.server.sent.append(cmd)
         slot = cmd.split()[1]
+        if slot == 'all':
+            return ''.join(self.whois(parser, 'auth-whois ' + s, False).rstrip() + '\n' for s in parser.server.players)
         if slot not in parser.server.players:
             return 'Client %s is not active.' % slot
         name = self.names.get(slot, parser.server.players[slot][0])
@@ -820,6 +823,54 @@ class Test_frozen_sand_account_of_a_delayed_log(IourtTestCase):
         boss = parser.clients.getByCID('3')
         self.assertEqual((True, 100, 'bossfsa'), (boss.authed, boss.maxLevel, boss.pbid))
 
+    PLAYERS = {'3': ('Boss', GUID_JACK, '9.9.9.9', 'RED'), '4': ('Al', 'C' * 32, '7.7.7.7', 'RED'),
+               '5': ('Bob', 'D' * 32, '8.8.8.8', 'BLUE')}
+
+    def queries(self, parser):
+        return sorted(c for c in parser.server.sent if c.startswith(('auth-whois', 'dumpuser')))
+
+    def test_queries_for_the_connected_players(self):
+        for parser in self.each(self.PLAYERS):
+            self.accounts['3'] = 'bossfsa'
+            parser.pluginsStarted()
+            self.assertBoss(parser)
+            self.assertEqual([(True, ''), (True, '')],
+                             [(c.authed, c.pbid) for c in map(parser.clients.getByCID, ('4', '5'))])
+            # one query per player, and a second answer only about the one with an account
+            self.assertEqual(['auth-whois 3', 'auth-whois all', 'dumpuser 3', 'dumpuser 4', 'dumpuser 5'],
+                             self.queries(parser))
+
+    def test_one_query_for_a_player_who_joins(self):
+        for parser in self.each(self.PLAYERS):
+            self.join(parser, 'Boss')
+            self.assertEqual(['auth-whois 3'], self.queries(parser))
+
+    def test_player_who_left_after_the_answer_about_all(self):
+        # the next one may have his name
+        for name in ('Boss', 'Evil'):
+            for parser in self.each(self.PLAYERS):
+                self.accounts['3'] = 'bossfsa'
+                write = parser.write
+
+                def then_changes(cmd, *args, **kwargs):
+                    answer = write(cmd, *args, **kwargs)
+                    if cmd == 'auth-whois all':
+                        parser.server.players['3'] = (name, 'E' * 32, '6.6.6.6', 'RED')
+                        self.accounts.clear()
+                    return answer
+                parser.write = then_changes
+                parser.pluginsStarted()
+                evil = parser.clients.getByCID('3')
+                self.assertEqual((True, 'E' * 32, 0, ''), (evil.authed, evil.guid, evil.maxLevel, evil.pbid))
+
+    def test_account_missing_in_the_answer_about_all(self):
+        for parser in self.each(self.PLAYERS):
+            self.accounts['3'] = 'bossfsa'
+            write = parser.write
+            parser.write = lambda cmd, *a, **kw: '' if cmd == 'auth-whois all' else write(cmd, *a, **kw)
+            parser.pluginsStarted()
+            self.assertBoss(parser)
+
     def test_account_validated_line(self):
         for parser in self.each():
             self.join_before_validation(parser)
@@ -834,7 +885,7 @@ class Test_frozen_sand_account_of_a_delayed_log(IourtTestCase):
                 parser.parseLine('AccountValidated: 3 - bossfsa - 6 - "basic"')
             self.assertEqual(0, parser.clients.getByCID('3').maxLevel)
             # and it does not cause a query each time
-            self.assertEqual(3, parser.server.sent.count('auth-whois 3'))
+            self.assertEqual(2, parser.server.sent.count('auth-whois 3'))
             # WHEN the answer is about the player who is on the slot now
             parser.server.players['3'] = ('Boss', GUID_JOE, '1.2.3.4', 'RED')
             self.accounts['3'] = 'bossfsa'
