@@ -12,7 +12,7 @@ They allow you to:
 * Monitor the status of your B3 instances (and list the available ones).
 * Clean B3 directory from Python compiled sources _(only for the source distribution)_.
 * Check for the correct Python interpreter to be available _(only for the source distribution)_.
-* Prevent you from running B3 instances as **root**.
+* Prevent you from running B3 instances as **root** (unless the `B3_DEV` environment variable is set to `1`).
 
 ### Requirements
 
@@ -74,6 +74,8 @@ start both the **tdm** and **ctf** B3 instances.
 
 * You can disable B3 autorestart mode by setting the `B3_AUTORESTART` environment variable to `0` (in the system user 
   `.bash_profile`): after doing so B3 won't restart automatically after a crash.
+* The script runs `python3`: set the `B3_PYTHON` environment variable to use another interpreter, for example the one
+  of a virtualenv (`/path/to/venv/bin/python`).
 * You can enable logging by setting the `B3_LOG` environment variable to `1` (in the system user `.bash_profile`): log 
   will be available in `b3/scripts/log/app.log` and will contain the console output produced by the BASH script.
 * You can turn off bash colors by setting the `USE_COLORS` variable to `0` (in the BASH script): while the usage is 

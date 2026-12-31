@@ -60,6 +60,7 @@ USE_COLORS="1"                      # if set to 1, will make use of bash color c
 ### DO NOT MODIFY!!!
 B3_DIR=""                   # will be set to the directory containing b3 source code (where we can find b3_run.py)
 B3_RUN="b3_run.py"          # python executable which starts b3
+PYTHON="${B3_PYTHON:-python3}" # python interpreter (3.9 or newer): set B3_PYTHON to use the one of a virtualenv
 B3_HOME=".b3"               # the name of the B3 home directory (located inside $HOME)
 COMMON_PREFIX="b3_"         # a common prefix b3 configuration files must have to beparsed by this script
 CONFIG_DIR="b3/conf"        # directory containing b3 configuration files (will be appended to ${B3_DIR}
@@ -164,11 +165,9 @@ function b3_is_running() {
     local PROCESS="${B3_DIR}/${B3_RUN}"
     local NUMPROC=$(ps ax | grep ${SCREEN} | grep ${PROCESS} | grep ${CONFIG} | grep -v grep | wc -l)
 
-    if ([ ${AUTO_RESTART} -eq 1 ] && [ ${NUMPROC} -eq 4 ]); then
-        # screen is running with B3 process inside and auto-restart mode (using subprocess)
-        return 0
-    elif ([ ! ${AUTO_RESTART} -eq 1 ] && [ ${NUMPROC} -eq 2 ]); then
-        # both screen and process running => B3 running
+    if [ ${NUMPROC} -ge 2 ]; then
+        # both screen and process running => B3 running (auto-restart mode has a third process, the B3 it restarts,
+        # which is missing for some seconds between a crash and the restart)
         return 0
     else
         if [ -z "$(b3_pid_path ${B3})" ]; then
@@ -264,9 +263,9 @@ function b3_start() {
     local PID_FILE="${SCRIPT_DIR}/${PID_DIR}/${COMMON_PREFIX}${B3}.pid"
 
     if [ ${AUTO_RESTART} -eq 1 ]; then
-        screen -DmS "${SCREEN}" python "${PROCESS}" --restart --console --config "${CONFIG_FILE}" &
+        screen -DmS "${SCREEN}" "${PYTHON}" "${PROCESS}" --restart --console --config "${CONFIG_FILE}" &
     else
-        screen -DmS "${SCREEN}" python "${PROCESS}" --console --config "${CONFIG_FILE}" &
+        screen -DmS "${SCREEN}" "${PYTHON}" "${PROCESS}" --console --config "${CONFIG_FILE}" &
     fi
 
     echo "${!}" > "${PID_FILE}"
@@ -429,8 +428,7 @@ SCRIPT_DIR="$(cd -P -- "$(dirname -- "${0}")" && pwd -P)"
 B3_DIR="$(dirname ${SCRIPT_DIR})"
 
 # check that the script is not executed by super user to avoid permission problems
-# we will allow the B3 status check tho since the operation is totally harmless
-if [ ! "${DEVELOPER}" -eq 0 ]; then # allow developers to use root to start b3
+if [ "${DEVELOPER}" -eq 0 ]; then # allow developers to use root to start b3
     if [ ${UID} -eq 0 ]; then
       p_out "^1ERROR^0: do not execute B3 as super user [root]"
       exit 1
@@ -438,23 +436,16 @@ if [ ! "${DEVELOPER}" -eq 0 ]; then # allow developers to use root to start b3
 fi
 
 # check for python to be installed in the system
-if [ -z $(which python) ]; then
-    p_out "^1ERROR^0: The Python interpreter seems to be missing on your system"
-    p_out "You need to install Python ^22.7 ^0to run B3"
+if ! command -v "${PYTHON}" > /dev/null; then
+    p_out "^1ERROR^0: The Python interpreter (${PYTHON}) seems to be missing on your system"
+    p_out "You need to install Python ^23.9 ^0or newer to run B3"
     exit 1
 fi
 
 # check for correct python version to be installed on the system
-VERSION=($(python -c 'import sys; print("%s %s" % (sys.version_info.major, sys.version_info.minor));'))
-if [ ${VERSION[0]} -eq 3 ]; then
-    p_out "^1ERROR^0: B3 is not yet compatible with Python ^33^0"
-    p_out "You need to install Python ^22.7 ^0to run B3"
-    exit 1
-fi
-
-if [ ${VERSION[1]} -lt 7 ]; then
-    p_out "^1ERROR^0: B3 can't run under Python ^3${VERSION[0]}.${VERSION[1]}^0"
-    p_out "You need to install Python ^22.7 ^0to run B3"
+if ! "${PYTHON}" -c 'import sys; sys.exit(sys.version_info < (3, 9))'; then
+    p_out "^1ERROR^0: B3 can't run under ^3$("${PYTHON}" -V 2>&1)^0"
+    p_out "You need to install Python ^23.9 ^0or newer to run B3"
     exit 1
 fi
 

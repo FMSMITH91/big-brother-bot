@@ -24,7 +24,10 @@
 
 import importlib.util
 import os
+import re
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 import zipfile
@@ -143,6 +146,68 @@ class Test_windows_installer(unittest.TestCase):
         self.assertIn('call "%~dp0b3.cmd" %*', build_installer.CONSOLE_LAUNCHER)
         self.assertIn('pause', build_installer.CONSOLE_LAUNCHER)
         self.assertNotIn('pause', build_installer.LAUNCHER)
+
+
+@unittest.skipUnless(sys.platform.startswith('linux') and all(shutil.which(c) for c in ('bash', 'ps', 'pkill')),
+                     'needs bash, ps and pkill')
+class Test_b3_sh(unittest.TestCase):
+
+    def setUp(self):
+        self.root = os.path.realpath(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        for folder in ('b3/conf', 'scripts', 'bin', '.b3'):
+            os.makedirs(os.path.join(self.root, folder))
+        shutil.copy(os.path.join(ROOT, 'scripts', 'b3.sh'), os.path.join(self.root, 'scripts'))
+        self.write('b3/conf/b3_tdm.ini', '[b3]\n')
+        # like the real one: with --restart, a parent process runs the bot in a child process
+        self.write('b3_run.py', 'import subprocess, sys, time\n'
+                                'if "--restart" in sys.argv:\n'
+                                '    sys.exit(subprocess.call([sys.executable, __file__] + sys.argv[2:]))\n'
+                                'time.sleep(40)\n')
+        # screen -DmS <name> <command> runs the command in a child process, screen -S <pid>.<name> -X quit ends it
+        self.write('bin/screen', '#!/bin/bash\n'
+                                 'if [ "$1" = -DmS ]; then\n'
+                                 '    shift 2; "$@" & child=$!\n'
+                                 "    trap 'pkill -P $child; kill $child; exit' TERM; wait\n"
+                                 'else kill "${2%%.*}"; fi\n')
+        self.write('bin/sleep', '#!/bin/bash\nexec "%s" 1\n' % shutil.which('sleep'))
+        self.write('bin/bc', '#!/bin/bash\ncat\n')
+
+    def write(self, name, content):
+        path = os.path.join(self.root, name)
+        with open(path, 'w') as f:
+            f.write(content)
+        os.chmod(path, 0o755)
+
+    def b3_sh(self, command, prefix=(), **variables):
+        env = dict(os.environ, HOME=self.root, B3_PYTHON=sys.executable, B3_DEV='1' if os.getuid() == 0 else '0',
+                   PATH=os.path.join(self.root, 'bin') + os.pathsep + os.environ['PATH'])
+        env.update(variables)
+        with open(os.path.join(self.root, 'output'), 'w+') as output:  # not a pipe: the started B3 keeps it open
+            subprocess.call(list(prefix) + ['bash', os.path.join(self.root, 'scripts', 'b3.sh'), command, 'tdm'],
+                            env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, timeout=30)
+            output.seek(0)
+            return re.sub('\033\\[[0-9]+m', '', output.read())
+
+    def test_start_status_stop(self):
+        for restart in ('1', '0'):
+            self.addCleanup(self.b3_sh, 'stop', B3_AUTORESTART=restart)
+            self.assertIn('B3[tdm] started', self.b3_sh('start', B3_AUTORESTART=restart))
+            self.assertIn('B3[tdm] ALIVE', self.b3_sh('status', B3_AUTORESTART=restart))
+            self.assertIn('already running', self.b3_sh('start', B3_AUTORESTART=restart))
+            self.assertIn('B3[tdm] stopped', self.b3_sh('stop', B3_AUTORESTART=restart))
+            self.assertIn('B3[tdm] OFFLINE', self.b3_sh('status', B3_AUTORESTART=restart))
+
+    def test_old_python_is_refused(self):
+        self.write('bin/python2', '#!/bin/bash\n[ "$1" = -V ] && echo Python 2.7.18; exit 1\n')
+        self.assertIn("can't run under Python 2.7.18", self.b3_sh('status', B3_PYTHON='python2'))
+
+    def test_root_is_refused(self):
+        as_root = [] if os.getuid() == 0 else ['unshare', '-r']
+        if as_root and subprocess.call(as_root + ['true'], stderr=subprocess.DEVNULL):
+            self.skipTest('no user namespaces')
+        self.assertIn('do not execute B3 as super user', self.b3_sh('status', prefix=as_root, B3_DEV='0'))
+        self.assertIn('B3[tdm] OFFLINE', self.b3_sh('status', prefix=as_root, B3_DEV='1'))
 
 
 if __name__ == '__main__':
