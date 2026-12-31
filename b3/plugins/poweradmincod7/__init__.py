@@ -456,9 +456,8 @@ class Poweradmincod7Plugin(b3.plugin.Plugin):
             else:
                 self.info("Config loader thread is starting")
                 client.message("^1Loading %s. This may take a while depending on the file size, please wait..." % data)
-                thread_configloader = threading.Thread(target=self._configloader(data))
-                thread_configloader.start()
-                client.message("^1%s successfully loaded!" % data)
+                # one command per second: do not block the other events meanwhile
+                threading.Thread(target=self._configloader, args=(data, client), daemon=True).start()
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -466,15 +465,24 @@ class Poweradmincod7Plugin(b3.plugin.Plugin):
     #                                                                                                                  #
     ####################################################################################################################
 
-    def _configloader(self, configfile):
+    def _configloader(self, configfile, client):
         """
-        Process each line of a config file
+        Process each line of a config file, then tell the client (runs in its own thread)
         """
-        with open(os.path.join(b3.getConfPath(), configfile), 'r') as f:
-            for line in f:
-                if not line.startswith('//') and not line.startswith('\r\n'):
-                    self.console.write(line, maxRetries=5)
-                    time.sleep(1)
+        try:
+            with open(os.path.join(b3.getConfPath(), configfile), 'r') as f:
+                for line in f:
+                    if not self.console.working:
+                        return
+                    line = line.strip()
+                    if line and not line.startswith('//'):
+                        self.console.write(line, maxRetries=5)
+                        time.sleep(1)
+        except Exception as err:
+            self.error('could not load %s: %s', configfile, err)
+            client.message('^1Error while loading %s' % configfile)
+        else:
+            client.message("^1%s successfully loaded!" % configfile)
 
     def isranked(self):
         """
