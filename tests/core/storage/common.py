@@ -624,3 +624,11 @@ class StorageAPITest(object):
         cursor = self.storage.query("SELECT name FROM clients WHERE name = '100%%' AND guid = %s", ('guid1',))
         self.assertEqual('100%', cursor.getValue('name'))
         cursor.close()
+
+    def test_getClientsMatching_group_bits(self):
+        # what lookupSuperAdmins() asks when the admin plugin starts
+        self.storage.setClient(Client(guid="mlkjmlkjqsdf", name="bill", groupBits=128))
+        self.storage.setClient(Client(guid="azerazerazer", name="john", groupBits=8))
+        self.storage.setClient(Client(guid="rtyrtyrty", name="jack", groupBits=136))
+        self.assertEqual({'bill', 'jack'}, {c.name for c in self.storage.getClientsMatching({'&group_bits': 128})})
+        self.assertEqual([], self.storage.getClientsMatching({'&group_bits': 64}))
