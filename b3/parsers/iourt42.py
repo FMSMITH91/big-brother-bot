@@ -174,6 +174,14 @@ class Iourt42Client(Client):
         self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
         return self.authed
 
+    def save(self, console=None):
+        """
+        Save the current client in the storage, unless nothing identifies him: such players would share one record.
+        """
+        if not self.guid:
+            return False
+        return Client.save(self, console)
+
     def __str__(self):
         return "Client42<@%s:%s|%s:\"%s\":%s>" % (self.id, self.guid, self.pbid, self.name, self.cid)
 
@@ -707,6 +715,8 @@ class Iourt42Parser(Iourt41Parser):
         if bclient:
 
             client = self.clients.getByCID(bclient['cid'])
+            if client and self._disconnectReplacedClient(client, bclient, bot):
+                client = None
 
             if client:
                 # update existing client
@@ -761,23 +771,21 @@ class Iourt42Parser(Iourt41Parser):
                             bclient['ip'] = ''
                             self.warning("Failed to get client %s ip address" % bclient['cid'], err)
 
-                nguid = ''
                 # override the guid... use ip's only if self.console.IpsOnly is set True.
                 if self.IpsOnly:
-                    nguid = bclient['ip']
+                    guid = bclient['ip']
+                elif guid == 'unknown':
+                    # nothing tells this player from another one: his address may be shared, and anybody could send it as
+                    # cl_guid. He is a guest who is not stored (see Iourt42Client.save)
+                    guid = ''
                 # replace last part of the guid with two segments of the ip
                 elif self.IpCombi:
                     i = bclient['ip'].split('.')
                     d = len(i[0]) + len(i[1])
-                    nguid = guid[:-d] + i[0] + i[1]
-                # Quake clients don't have a cl_guid, we'll use ip instead
-                elif guid == 'unknown':
-                    nguid = bclient['ip']
+                    guid = guid[:-d] + i[0] + i[1]
 
-                if nguid != '':
-                    guid = nguid
-
-                self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'], bot=bot, guid=guid, pbid=fsa)
+                self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'], bot=bot, guid=guid, pbid=fsa,
+                                       cl_guid=bclient.get('cl_guid'))
 
         return None
 

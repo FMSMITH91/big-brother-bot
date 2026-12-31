@@ -332,3 +332,115 @@ class Test_frozen_sand_account(IourtTestCase):
             admin_id = self.admin(parser)
             client = self.join(parser, 'auth: id: 1 - name: ^7Boss - login: boss - notoriety: basic - level: -1')
             self.assertNotEqual(admin_id, client.id)
+
+
+class Test_slot_taken_over_without_disconnect_line(IourtTestCase):
+
+    @staticmethod
+    def line(name='Boss', guid=GUID_JOE, ip='1.2.3.4', extra=''):
+        return r'ClientUserinfo: 3 \ip\%s:27960\name\%s' % (ip, name) + (r'\cl_guid' + '\\' + guid if guid else '') + extra
+
+    def join_admin(self, parser):
+        parser.parseLine(self.line())
+        boss = parser.clients.getByCID('3')
+        boss.groupBits = 128
+        boss.save()
+        return boss
+
+    def test_next_player_gets_his_own_identity(self):
+        for other in (dict(guid=GUID_JACK, ip='9.9.9.9'), dict(guid=GUID_JACK), dict(guid=None, ip='9.9.9.9'),
+                      dict(guid=None)):
+            for parser in self.each():
+                boss = self.join_admin(parser)
+                # WHEN
+                parser.parseLine(self.line(name='Evil', **other))
+                # THEN
+                evil = parser.clients.getByCID('3')
+                self.assertIsNot(boss, evil)
+                self.assertFalse(boss.connected)
+                self.assertEqual(('Evil', 0), (evil.name, evil.maxLevel))
+                self.assertNotEqual(boss.id, evil.id)
+                self.assertEqual((GUID_JOE, '1.2.3.4'), (boss.guid, boss.ip))
+
+    def test_bot_and_player(self):
+        for parser in self.each():
+            boss = self.join_admin(parser)
+            parser.parseLine(r'ClientUserinfo: 3 \gear\GMIORAA\team\blue\skill\5.000000\name\Chicken')
+            bot = parser.clients.getByCID('3')
+            self.assertEqual((True, 'BOT3', 0), (bot.bot, bot.guid, bot.maxLevel))
+            # the userinfo of a bot is written again on each map
+            parser.parseLine(r'ClientUserinfo: 3 \gear\GMIORAA\team\red\skill\5.000000\name\Chicken')
+            self.assertIs(bot, parser.clients.getByCID('3'))
+            # WHEN a player calls himself like the bot
+            parser.parseLine(self.line(guid='BOT3'))
+            self.assertIsNot(bot, parser.clients.getByCID('3'))
+            self.assertFalse(parser.clients.getByCID('3').bot)
+            self.assertFalse(boss.connected)
+
+    def test_same_player(self):
+        for parser in self.each():
+            boss = self.join_admin(parser)
+            for line in (self.line(name='Boss2', extra=r'\gear\GZAAVWT'), self.line(ip='5.5.5.5'),
+                         r'ClientUserinfo: 3 \name\Boss3'):  # an incomplete line
+                parser.parseLine(line)
+                self.assertIs(boss, parser.clients.getByCID('3'))
+            self.assertEqual((True, 128, 'Boss3', '5.5.5.5'), (boss.authed, boss.groupBits, boss.name, boss.ip))
+
+    def test_same_player_whose_guid_is_not_his_cl_guid(self):
+        # the record found by Frozen Sand account keeps its guid when the cl_guid belongs to another record
+        from b3.clients import Client
+        for parser in self.each(versions=('42', '43')):
+            Client(console=parser, name='Boss', guid='C' * 32, pbid='boss', groupBits=128).save()
+            Client(console=parser, name='Old', guid=GUID_JOE).save()
+            parser.queryClientFrozenSandAccount = Mock(return_value={'login': 'boss'})
+            parser.parseLine(self.line())
+            boss = parser.clients.getByCID('3')
+            self.assertEqual(('C' * 32, 128), (boss.guid, boss.groupBits))
+            parser.parseLine(self.line())
+            self.assertIs(boss, parser.clients.getByCID('3'))
+
+
+class Test_player_without_cl_guid(IourtTestCase):
+
+    def test_guest_who_is_not_stored(self):
+        for parser in self.each(versions=('42', '43')):
+            stored = parser.storage.getCounts()['clients']
+            parser.parseLine(r'ClientUserinfo: 3 \ip\1.2.3.4:27960\name\Joe')
+            parser.parseLine(r'ClientUserinfo: 4 \ip\1.2.3.4:27960\name\Jack')
+            joe, jack = parser.clients.getByCID('3'), parser.clients.getByCID('4')
+            self.assertIsNot(joe, jack)
+            for client in joe, jack:
+                client.save()
+                self.assertEqual((False, 0, 0), (client.authed, client.id, client.maxLevel))
+            self.assertEqual(stored, parser.storage.getCounts()['clients'])
+            # the same guest on his next lines
+            parser.parseLine(r'ClientUserinfo: 3 \ip\1.2.3.4:27960\name\Joe')
+            self.assertIs(joe, parser.clients.getByCID('3'))
+            # and he can be kicked
+            joe.kick('bye')
+            self.assertTrue([c for c in parser.server.sent if 'kick' in c and ' 3' in c], parser.server.sent)
+            self.assertIsNone(parser.clients.getByCID('3'))
+
+    def test_player_who_sends_an_address_as_cl_guid(self):
+        for parser in self.each(versions=('42', '43')):
+            parser.parseLine(r'ClientUserinfo: 3 \ip\1.2.3.4:27960\name\Joe')
+            parser.parseLine(r'ClientUserinfo: 4 \ip\9.9.9.9:27960\name\Evil\cl_guid\1.2.3.4')
+            self.assertNotEqual(parser.clients.getByCID('3').guid, parser.clients.getByCID('4').guid)
+
+
+class Test_sync(IourtTestCase):
+
+    def test_no_answer_is_not_an_empty_server(self):
+        for parser in self.each(Test_connected_players.PLAYERS):
+            self.assertTrue(parser.emptySyncIsReliable)
+            parser.pluginsStarted()
+            joe = parser.clients.getByCID('2')
+            self.assertEqual({'2', '4'}, set(parser.sync()))
+            # WHEN the server is empty
+            parser.server.players = {}
+            self.assertEqual({}, parser.sync())
+            # WHEN it does not answer, or not with a status
+            for answer in ('', None, 'Bad rconpassword.\n'):
+                parser.write = Mock(return_value=answer)
+                self.assertIsNone(parser.sync())
+            self.assertIs(joe, parser.clients.getByCID('2'))

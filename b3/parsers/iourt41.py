@@ -50,6 +50,10 @@ class Iourt41Parser(AbstractParser):
     _logSync = 2
     _maplist = None
     _empty_name_default = 'EmptyNameDefault'
+
+    # sync() returns {} only when the server said that nobody is there, None when it did not answer
+    emptySyncIsReliable = True
+
     _authRetryDelay = 10  # seconds
 
     _commands = {
@@ -162,6 +166,8 @@ class Iourt41Parser(AbstractParser):
                             r'(?P<ip>[0-9.]+):(?P<port>[0-9-]+)\s+'
                             r'(?P<qport>[0-9]+)\s+'
                             r'(?P<rate>[0-9]+)$', re.IGNORECASE)
+
+    _reStatusHeader = re.compile(r'^\s*num\s+score\s+ping\s', re.MULTILINE)
 
     _reColor = re.compile(r'(\^\d)')
 
@@ -362,7 +368,6 @@ class Iourt41Parser(AbstractParser):
         for cid in list(plist.keys()):
             userinfostring = self.queryClientUserInfoByCid(cid)
             if userinfostring:
-                self._disconnectReplacedClient(cid, userinfostring)
                 self.OnClientuserinfo(None, userinfostring)
         
         player_teams = dict()
@@ -387,18 +392,27 @@ class Iourt41Parser(AbstractParser):
                     self.debug('Fixing client team for %s : %s is now %s' % (client.name, client.team, newteam))
                     setattr(client, 'team', newteam)
             
-    def _disconnectReplacedClient(self, cid, userinfostring):
+    def _disconnectReplacedClient(self, client, bclient, bot):
         """
-        Forget the client on this slot when the server reports another player there: he left while the log was not
-        read, and the new player must be authenticated, not given the previous player's identity.
+        Forget this client when the userinfo of his slot is the one of another player: he left without a
+        ClientDisconnect line (server crash or restart, log not read for a while). The new player must be authenticated,
+        not given the previous player's identity.
+        :param client: The client known on the slot
+        :param bclient: The parsed userinfo (ip without port)
+        :param bot: Whether it is the userinfo of a bot
+        :return: True when the client was disconnected
         """
-        client = self.clients.getByCID(cid)
-        cl_guid = self.parseUserInfo(userinfostring).get('cl_guid')
-        if client and cl_guid:
-            known = getattr(client, 'cl_guid', None) or client.guid
-            if known and known != cl_guid:
-                self.debug('slot %s is now used by another player: disconnecting %s', cid, client.name)
-                client.disconnect()
+        cl_guid, ip = bclient.get('cl_guid'), bclient.get('ip')
+        if not cl_guid and not ip:
+            # the server writes the address of every player: this line is incomplete and tells nothing
+            return False
+        # cl_guid as the player sent it when he joined. client.guid may differ (IpsOnly, Frozen Sand account)
+        known = vars(client).get('cl_guid', client.guid)
+        if bool(client.bot) == bot and (cl_guid == known if cl_guid or known else ip == client.ip):
+            return False
+        self.debug('slot %s is now used by another player: disconnecting %s', client.cid, client.name)
+        client.disconnect()
+        return True
 
     def unpause(self):
         """
@@ -510,6 +524,8 @@ class Iourt41Parser(AbstractParser):
 
         if bclient:
             client = self.clients.getByCID(bclient['cid'])
+            if client and self._disconnectReplacedClient(client, bclient, bot):
+                client = None
             if client:
                 # update existing client
                 for k, v in bclient.items():
@@ -569,7 +585,8 @@ class Iourt41Parser(AbstractParser):
                     guid = nguid
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],
-                                       state=b3.STATE_ALIVE, guid=guid, bot=bot, data={'guid': guid})
+                                       state=b3.STATE_ALIVE, guid=guid, bot=bot, data={'guid': guid},
+                                       cl_guid=bclient.get('cl_guid'))
 
         return None
 
@@ -1104,7 +1121,17 @@ class Iourt41Parser(AbstractParser):
         a client from self.clients.
         """
         self.debug('synchronizing client info')
-        plist = self.getPlayerList(maxRetries=4)
+        data = self.write('status', maxRetries=4)
+        if not data or not self._reStatusHeader.search(data):
+            self.debug('no answer from the server: keeping the known clients')
+            return None
+
+        plist = dict()
+        for line in data.split('\n'):
+            m = re.match(self._regPlayer, line.strip())
+            if m:
+                plist[m.group('slot')] = m.groupdict()
+
         mlist = dict()
 
         for cid, c in plist.items():
