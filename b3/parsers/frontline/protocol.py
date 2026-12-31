@@ -22,8 +22,7 @@
 #                                                                     #
 # ################################################################### #
 
-import asyncore
-from b3.parsers.frostbite2.protocol import ThreadSafeDispatcherWithSend
+from b3.parsers.reconnect import ReconnectingDispatcher
 import re
 import socket
 import time
@@ -46,23 +45,17 @@ class FrontlineConnectionError(Exception):
     pass
 
 
-class Client(ThreadSafeDispatcherWithSend):
+class Client(ReconnectingDispatcher):
 
     def __init__(self, console, host, port, username, password, keepalive=False):
-        ThreadSafeDispatcherWithSend.__init__(self)
-        self.console = console
-        self._host = host
-        self._port = port
+        ReconnectingDispatcher.__init__(self, console, host, port, keepalive)
         self._username = username
         self._password = password
-        self.keepalive = keepalive
         self._buffer_in = b''
         self.authed = False
         self._handlers = set()
-        self._auth_failures = 0
         self.lastResponseTime = None
-        self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.connect( (self._host, self._port) )
+        self.open_connection()
         
     @property
     def encoding(self):
@@ -83,16 +76,9 @@ class Client(ThreadSafeDispatcherWithSend):
 
     def handle_close(self):
         self.console.info('connection to Frontline gameserver closed')
-        self._auth_failures += 1
-        self.close()
         self.authed = False
-        if self.keepalive:
-            if self._auth_failures > 500:
-                self.console.error("too many failures: could not connect to Frontline server")
-                self.keepalive = False
-            else:
-                self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
-                self.connect((self._host, self._port))
+        self._buffer_in = b''
+        self.connection_lost()
 
     def handle_read(self):
         data = self.recv(1024)
@@ -191,7 +177,7 @@ class Client(ThreadSafeDispatcherWithSend):
         if not self.authed:
             if p.startswith('Login SUCCESS!'):
                 self.authed = True
-                self._auth_failures = 0
+                self.logged_in()
                 return
             match = RE_CHALLENGE.match(p)
             if match:

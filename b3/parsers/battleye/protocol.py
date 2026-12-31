@@ -257,7 +257,7 @@ class BattleyeServer(Thread):
                     self.crc_error_count = 0
                     if data[0:1] == b'\x00' and len(data) >= 3:
                         data = self._handle_multipacket_part(data[1], data[2], data[3:], sequence)
-                    if data:
+                    if data is not None:  # an empty response is the acknowledgement of the command
                         self._on_command_response(data.decode('UTF-8', 'replace'), sequence)
                 elif tp == 255:
                     #CRC Error
@@ -419,7 +419,7 @@ class BattleyeServer(Thread):
             self.pending_command_seq = None
             self._pending_command_token = None
 
-        if not response:
+        if response is None:
             # then we stopped waitting because the timeout is reached
             raise CommandTimeoutError("no response for command : %s" % cmd)
         else:

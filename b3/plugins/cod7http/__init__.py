@@ -148,6 +148,14 @@ class Cod7HttpPlugin(b3.plugin.Plugin):
         """
         return self.httpthreadinst.is_alive()
 
+    @staticmethod
+    def completeLength(log):
+        """
+        Return the length of the given log chunk without its last line if that one is not complete yet
+        """
+        i = log.rfind(b'\r\n')
+        return 0 if i == -1 else i + 2
+
     def writeCompletelog(self, locallog, remotelog):
         """
         Will restart writing the local log when bot started for the first time
@@ -160,8 +168,7 @@ class Cod7HttpPlugin(b3.plugin.Plugin):
             self.console.pause()
             self.debug('Pausing')
         # Remove last line if not complete
-        i = remotelog.rfind(b'\r\n')
-        remotelog = remotelog[:i + 2]
+        remotelog = remotelog[:self.completeLength(remotelog)]
         # remove any blank lines
         while remotelog[-4:-2] == b'\r\n':
             remotelog = remotelog[:-2]
@@ -271,18 +278,14 @@ class Cod7HttpPlugin(b3.plugin.Plugin):
 
                         # we'll get the new lines i.e what is available after the last line
                         # of our local log file
-                        try:
-                            checklog = remotelog.rpartition(self.lastlines)
-                            newlog = checklog[2]
-                            # remove any broken last line
-                            i = newlog.rfind(b'\r\n')
-                            newlog = newlog[:i + 2]
-                            # remove any blank lines
-                            while newlog[-4:-2] == b'\r\n':
-                                newlog = newlog[:-2]
-                        except ValueError as error:
-                            self.error ('ValueError: %s' % error)
-                            newlog = b''
+                        # (everything when no complete line was seen so far)
+                        start_of_new = remotelog.rfind(self.lastlines) + len(self.lastlines) if self.lastlines else 0
+                        # leave a last line which is not complete for the next time
+                        end_of_new = start_of_new + self.completeLength(remotelog[start_of_new:])
+                        newlog = remotelog[start_of_new:end_of_new]
+                        # remove any blank lines
+                        while newlog[-4:-2] == b'\r\n':
+                            newlog = newlog[:-2]
 
                         # remove any blank lines from end
                         # append the additions to our log if there is something and update lazy cursor
@@ -290,7 +293,7 @@ class Cod7HttpPlugin(b3.plugin.Plugin):
                             output = open(self.locallog,'ab')
                             output.write(newlog)
                             output.close()
-                            self.lastlines = remotelog[-1000:]                        
+                            self.lastlines = remotelog[:end_of_new][-1000:]
                             self.debug('downloaded %s KB and added %s char(s) to log' % (remotelogsize, len(newlog)))
 
                     else:

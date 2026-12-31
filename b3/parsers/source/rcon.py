@@ -152,13 +152,27 @@ class Rcon(object):
                 self.console.info("RCON SEND: %s" % cmd)
                 # SourceRcon takes care of encoding the command and decoding the response (UTF-8)
                 data = self.server.rcon(self.encode_data(cmd))
+                # the server replied, possibly with an empty text
+                self.record_health(reply=data or 'ok')
                 if data:
                     self.console.info("RCON RECEIVED: %s" % data)
                     return data
-            except timeout:
+            except timeout as err:
+                self.record_health(error=err)
                 self.console.error("RCON: timeout error while trying to connect to game server at %s:%s. "
                                    "Make sure the rcon_ip and port are correct and that the game server is "
                                    "running" % (self.host, self.port))
+            except Exception as err:
+                self.record_health(error=err)
+                raise
+
+    def record_health(self, reply=None, error=None):
+        """
+        Report the outcome of a command in the health file (the Source parsers do not go through Parser.write).
+        """
+        health = getattr(self.console, 'health', None)
+        if health:
+            health.record_rcon(reply=reply, error=error)
 
     def flush(self):
         pass

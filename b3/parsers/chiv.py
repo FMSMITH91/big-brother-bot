@@ -26,11 +26,11 @@ import b3
 
 from b3.functions import format_message
 import sys
-import asyncore
 import socket
+import time
 
 from b3.parser import Parser
-from b3.parsers.frostbite2.protocol import ThreadSafeDispatcherWithSend
+from b3.parsers.reconnect import ReconnectingDispatcher
 from b3.plugins.admin import AdminPlugin
 from struct import pack
 from struct import unpack
@@ -98,18 +98,22 @@ class ChivParser(Parser):
         self.updateDocumentation()
 
         while self.working:
+            self.runTick(reading=bool(not self._paused and self._client and self._client.isAuthed))
             if self._paused:
                 if self._pauseNotice is False:
                     self.bot('PAUSED - not parsing any lines: B3 will be out of sync')
                     self._pauseNotice = True
+                time.sleep(.5)
             else:
                 if self._client is None:
                     self._client = Client(self, self._rconIp, self._rconPort, self._rconPassword, self.handlePacket)
                 
-                asyncore.loop(timeout=3, use_poll=True, count=1)
+                self._client.poll(timeout=3)
 
         with self.exiting:
-            self._client.close()
+            self.stopHealth(self.exitcode)
+            if self._client:
+                self._client.close()
             if self.exitcode:
                 sys.exit(self.exitcode)
 
@@ -130,6 +134,7 @@ class ChivParser(Parser):
         elif packet.msgType == MessageType.SERVER_CONNECT_SUCCESS:
             self._mapList = None
             self._client.isAuthed = True
+            self._client.logged_in()
             
         if not self._client.isAuthed:
             return
@@ -454,7 +459,7 @@ class ChivParser(Parser):
         for c in clients:
             try:
                 pings[c.name] = int(c.ping)
-            except AttributeError:
+            except (AttributeError, TypeError, ValueError):
                 pass
         return pings
 
@@ -582,21 +587,16 @@ class Packet(object):
         p.raw_packet = raw_packet[0:6+p.dataLength]
         return p
 
-class Client(ThreadSafeDispatcherWithSend):
+class Client(ReconnectingDispatcher):
 
     def __init__(self, console, host, port, password, packetListener):
-        ThreadSafeDispatcherWithSend.__init__(self)
-        self.console = console
-        self._host = host
-        self._port = port
+        ReconnectingDispatcher.__init__(self, console, host, port)
         self._password = password
         self._packetListener = packetListener
         self.isAuthed = False
-        self.keepalive = True
         self.readBuffer = b""
         self.console.info("Starting RCON for game server %s:%s" % (host, port))
-        self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.connect((self._host, self._port))
+        self.open_connection()
 
     def handle_connect(self):
         self.isAuthed = False
@@ -613,26 +613,29 @@ class Client(ThreadSafeDispatcherWithSend):
         self.sendPacket(packet)
 
     def handle_close(self):
-        self.close()
         self.isAuthed = False
         self.readBuffer = b""
-        if self.keepalive:
-            self.create_socket(socket.AF_INET, socket.SOCK_STREAM)
-            self.connect((self._host, self._port))
+        self.connection_lost()
 
     def handle_read(self):
-        self.readBuffer += self.recv(8192)
+        data = self.recv(8192)  # may call handle_close, which empties the buffer
+        self.readBuffer += data
         while len(self.readBuffer) >= Packet.getHeaderSize():
             packetSize = Packet.getPacketSize(self.readBuffer)
-            if len(self.readBuffer) >= packetSize:
-                packet = Packet.decode(self.readBuffer)
-                if packet.msgType != MessageType.PING:
-                    self.console.verbose2("RCON> %r" % packet)
-                try:
-                    self._packetListener(packet)
-                except Exception as e:
-                    self.console.error("Failed to handle game server %r" % packet, exc_info=e)
-                self.readBuffer = self.readBuffer[packetSize:]
+            if packetSize < Packet.getHeaderSize():
+                self.console.error("invalid packet size received from the game server: closing the connection")
+                self.handle_close()
+                break
+            if len(self.readBuffer) < packetSize:
+                break  # the rest of this packet is still to come
+            packet = Packet.decode(self.readBuffer)
+            self.readBuffer = self.readBuffer[packetSize:]
+            if packet.msgType != MessageType.PING:
+                self.console.verbose2("RCON> %r" % packet)
+            try:
+                self._packetListener(packet)
+            except Exception as e:
+                self.console.error("Failed to handle game server %r" % packet, exc_info=e)
        
     def sendPacket(self, packet):
         try:

@@ -32,6 +32,8 @@ from b3.clients import Client
 from b3.config import XmlConfigParser, CfgConfigParser
 from b3.fake import FakeClient
 from b3.parsers.ravaged import RavagedParser, TEAM_SCAVENGERS, TEAM_RESISTANCE
+from b3.parsers.ravaged.ravaged_rcon import RavagedServerCommandTimeout
+from b3.parsers.ravaged.rcon import Rcon as RavagedRcon
 from b3.plugins.admin import AdminPlugin
 
 from b3 import __file__ as b3_module__file__
@@ -776,3 +778,47 @@ class Test_rcon_auth(unittest.TestCase):
         from b3.parsers.ravaged.ravaged_rcon import RavagedServerError
         server = self.make_server(['Enter password', 'Login failed'])
         self.assertRaises(RavagedServerError, server.auth)
+
+
+class Test_ban_without_reason(RavagedTestCase):
+
+    def tearDown(self):
+        self.parser.working = False
+
+    def setUp(self):
+        self.conf = XmlConfigParser()
+        self.conf.loadFromString("""<configuration></configuration>""")
+        self.parser = RavagedParser(self.conf)
+        self.parser.output = Mock()
+        self.client = Client(console=self.parser, cid='12312312312312312', guid='12312312312312312', name='joe')
+
+    def command(self):
+        return self.parser.output.write.call_args_list[0][0][0]
+
+    def test_tempban(self):
+        self.parser.tempban(self.client, duration=1440, silent=True)
+        self.assertEqual('kickban 12312312312312312 "banned" 1.0', self.command())
+
+    def test_ban(self):
+        self.parser.ban(self.client, silent=True)
+        self.assertEqual('kickban 12312312312312312 "banned" 365.0', self.command())
+
+
+class Test_rcon_health(unittest.TestCase):
+
+    def setUp(self):
+        self.console = Mock()
+        self.rcon = RavagedRcon(self.console)
+        self.rcon.set_server_connection(Mock())
+        self.record = self.console.health.record_rcon
+
+    def test_reply(self):
+        self.rcon.server_conn.command.return_value = '0 CTR_Derelict'
+        self.rcon.write('getmaplist false')
+        self.record.assert_called_once_with(reply='0 CTR_Derelict')
+
+    def test_failure(self):
+        error = RavagedServerCommandTimeout('no response')
+        self.rcon.server_conn.command.side_effect = error
+        self.assertRaises(RavagedServerCommandTimeout, self.rcon.write, 'getmaplist false')
+        self.record.assert_called_once_with(error=error)

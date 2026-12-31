@@ -53,7 +53,15 @@ class Rcon(object):
         if not self.server_conn:
             return
         self.console.verbose('RCON :\t %s' % repr(cmd))
-        response = self.server_conn.command(cmd)
+        health = getattr(self.console, 'health', None)
+        try:
+            response = self.server_conn.command(cmd)
+        except Exception as err:
+            if health:
+                health.record_rcon(error=err)
+            raise
+        if health and response is not None:
+            health.record_rcon(reply=response or 'ok')
         self.console.verbose('RCON response:\t %s' % repr(response))
         return response
 
