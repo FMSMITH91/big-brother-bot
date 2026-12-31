@@ -178,40 +178,21 @@ class EtParser(AbstractParser):
             client.auth()
         return None
 
-    def splitChat(self, data):
+    def chatPrefixes(self, name):
         """
-        Return (client, text) for a chat line's data, or (None, None).
         Vanilla ET: "<name>: <text>"; ET: Legacy: "^7<name>^7: ^2<text>".
         """
-        if data.startswith('^7') and '^7: ' in data:
-            name, text = data[2:].split('^7: ', 1)
+        return '^7' + name + '^7: ', name + ':'
+
+    def findSpeaker(self, line, prefixes=None):
+        client, text = AbstractParser.findSpeaker(self, line, prefixes)
+        if client and line.startswith('^7' + client.exactName[:-2] + '^7: '):
             text = self._reChatColor.sub('', text, 1)
-        else:
-            msg = data.split(': ', 1)
-            if len(msg) != 2:
-                return None, None
-            name, text = msg
-        client = self.clients.getByExactName(name) or self.clients.getByName(self.stripColors(name))
-        if not client:
-            self.debug('No client found for chat line from %r', name)
-            return None, None
         return client, text
 
-    def OnSay(self, action, data, match=None):
-        client, text = self.splitChat(data)
-        if not client:
-            return None
-        return self.getEvent('EVT_CLIENT_SAY', text, client)
-
-    def OnSayteam(self, action, data, match=None):
-        client, text = self.splitChat(data)
-        if not client:
-            return None
-        return self.getEvent('EVT_CLIENT_TEAM_SAY', text, client, client.team)
-
     # ET: Legacy's fireteam chat and team chat without location
-    OnSaybuddy = OnSayteam
-    OnSayteamnl = OnSayteam
+    OnSaybuddy = AbstractParser.OnSayteam
+    OnSayteamnl = AbstractParser.OnSayteam
 
     def OnConnectinfo(self, action, data, match=None):
         # clients are stored with a game-prefixed guid (see below): compare against the same form

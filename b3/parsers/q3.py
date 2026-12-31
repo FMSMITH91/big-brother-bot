@@ -168,13 +168,13 @@ class Q3Parser(AbstractParser):
         re.compile(r'^(?P<action>[a-z]+):\s*(?P<data>(?P<cid>[0-9]+)\s(?P<text>.*))$', re.IGNORECASE),
 
         # 81:16 say: grosbedo: !help
-        re.compile(r'^(?P<action>say):\s(?P<data>(?P<name>.+): (?P<text>.*?))(?P<eplusnb>\d+)?$', re.IGNORECASE),
+        re.compile(r'^(?P<action>say):\s(?P<data>(?P<name>.+): (?P<text>.*))$', re.IGNORECASE),
 
         # 81:16 tell: grosbedo to courgette: !help
-        re.compile(r'^(?P<action>tell):\s(?P<data>(?P<name>.+) to (?P<aname>.+): (?P<text>.*?))(?P<eplusnb>\d+)?$', re.IGNORECASE),
+        re.compile(r'^(?P<action>tell):\s(?P<data>(?P<name>.+) to (?P<aname>.+): (?P<text>.*))$', re.IGNORECASE),
 
         # 19:33 sayteam: UnnamedPlayer: ahahaha
-        re.compile(r'^(?P<action>sayteam):\s(?P<data>(?P<name>.+): (?P<text>.*?))(?P<eplusnb>\d+)?$', re.IGNORECASE),
+        re.compile(r'^(?P<action>sayteam):\s(?P<data>(?P<name>.+): (?P<text>.*))$', re.IGNORECASE),
 
         # 46:37 Item: 4 team_CTF_redflag
         # 54:52 Item: 2 weapon_plasmagun
@@ -543,34 +543,39 @@ class Q3Parser(AbstractParser):
 
         return self.getEvent('EVT_GAME_ROUND_START', data=self.game)
 
+    def chatText(self, text):
+        """
+        Excessive Plus appends a number to every chat line: other mods do not, and there it is what the player typed.
+        """
+        if 'excessiveplus' in str(self.game.modName).lower():
+            return re.sub(r'[0-9]+$', '', text)
+        return text
+
+    def findSpeaker(self, line, prefixes=None):
+        client, text = AbstractParser.findSpeaker(self, line, prefixes)
+        return client, self.chatText(text) if client else None
+
     def OnSayteam(self, action, data, match=None):
         # Teaminfo does not exist in the sayteam logline, so we can't
         # know in which team the user is in. So we set him in a -1 void team.
-        client = self.clients.getByExactName(match.group('name'))
-
-        if not client:
-            self.verbose('No client found')
+        client, text = self.findSpeaker(data)
+        if not client or not text:
             return None
-
-        data = match.group('text')
-        client.name = match.group('name')
-        return self.getEvent('EVT_CLIENT_TEAM_SAY', data, client, -1)
+        return self.getEvent('EVT_CLIENT_TEAM_SAY', text, client, -1)
 
     def OnTell(self, action, data, match=None):
         # 5:27 tell: woekele to XLR8or: test
-        client = self.clients.getByExactName(match.group('name'))
-        tclient = self.clients.getByExactName(match.group('aname'))
-
-        if not client:
-            self.verbose('No client found')
+        # both names are compared with the connected players: see findSpeaker
+        found = [(client, target, text) for client, rest in self.chatCandidates(data, lambda name: (name + ' to ',))
+                 for target, text in self.chatCandidates(rest, self.chatPrefixes)]
+        if len(found) != 1:
+            self.debug('Private message ignored: it fits %s pairs of players: %r', len(found), data)
             return None
-
-        data = match.group('text')
-        if data and ord(data[:1]) == 21:
-            data = data[1:]
-
-        client.name = match.group('name')
-        return self.getEvent('EVT_CLIENT_PRIVATE_SAY', data, client, tclient)
+        client, target, text = found[0]
+        text = self.chatText(text.lstrip(' '))
+        if text and ord(text[:1]) == 21:
+            text = text[1:]
+        return self.getEvent('EVT_CLIENT_PRIVATE_SAY', text, client, target)
 
     def OnAction(self, cid, actiontype, data, match=None):
         #Need example

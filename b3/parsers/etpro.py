@@ -474,12 +474,7 @@ class EtproParser(AbstractParser):
             return None
 
         if command == 'privmsg':
-            try:
-                text = match.group('text')
-            except:
-                self.verbose('No message entered in privmsg!')
-                return None
-            self.OnPrivMsg(match.group('origin'), match.group('target'), text)
+            self.OnPrivMsg(data.split(': ', 1)[-1])
         # an example on how to catch other etpro events:
         elif command == 'event':
             self.verbose('event: %s' % (match.group('text')))
@@ -488,21 +483,26 @@ class EtproParser(AbstractParser):
 
         return None
 
-    def OnPrivMsg(self, origin, target, text):
-        client = self.clients.getByExactName(origin)
-        tclient = self.clients.getClientLikeName(target)
+    def OnPrivMsg(self, line):
+        """
+        :param line: "<sender's name> to <what the sender typed for the target>: <text>"
+        """
+        client, rest = self.findSpeaker(line, lambda name: (name + ' to ',))
         if not client:
-            #self.verbose('No Client Found')
+            return None
+        target, _, text = rest.partition(': ')
+        if not text:
+            self.verbose('No message entered in privmsg!')
             return None
 
+        tclient = self.clients.getClientLikeName(target)
         if not tclient:
             client.message('Please be more specific providing the target, can\'t find it with given input!')
             return None
 
-        if text and ord(text[:1]) == 21:
+        if ord(text[:1]) == 21:
             text = text[1:]
 
-        #client.name = match.group('name')
         self.verbose(
             'text: %s, client: %s - %s, tclient: %s - %s' % (text, client.name, client.id, tclient.name, tclient.id))
         self.queueEvent(self.getEvent('EVT_CLIENT_PRIVATE_SAY', text, client, tclient))

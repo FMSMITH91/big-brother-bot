@@ -265,6 +265,10 @@ class AbstractParser(b3.parser.Parser):
         """
         for k, v in self.userinfoAttributes(bclient).items():
             setattr(client, k, v)
+        # the name setter ignores a change of colours only, but the chat lines carry the new colours
+        name = bclient.get('name')
+        if name and client.exactName != name + '^7' and client.name == self.stripColors(name):
+            client._exactName = name + '^7'
 
     def parseUserInfo(self, info):
         """
@@ -295,17 +299,49 @@ class AbstractParser(b3.parser.Parser):
     #                                                                                                                  #
     ####################################################################################################################
 
-    def OnSay(self, action, data, match=None):
-        msg = data.split(': ', 1)
-        if not len(msg) == 2:
-            return None
+    def chatPrefixes(self, name):
+        """
+        Return the texts a chat line of a player with this (coloured) name can start with.
+        """
+        return name + ':',
 
-        client = self.clients.getByExactName(msg[0])
-        if not client:
-            # a chat line from a player B3 doesn't know (yet): the plugins expect a client on EVT_CLIENT_SAY
-            self.debug('No client found for chat line from %r', msg[0])
+    def chatCandidates(self, line, prefixes):
+        """
+        Return [(client, rest of the line), ...] for every connected player whose name fits the start of the line.
+        :param prefixes: a function returning the possible line starts for a name
+        """
+        found = []
+        for client in self.clients.getList():
+            name = client.exactName[:-2]  # Client.exactName is the name in the server's own spelling, plus '^7'
+            for prefix in prefixes(name) if name else ():
+                if line.startswith(prefix):
+                    found.append((client, line[len(prefix):]))
+                    break
+        return found
+
+    def findSpeaker(self, line, prefixes=None):
+        """
+        Return (client, text) for a "<name>: <text>" chat line, or (None, None).
+
+        SECURITY: these games log chat with the player's name only. Names are not unique and may contain ': ', so the
+        whole line is compared with every connected player's name, and a line which fits no player, or more than one,
+        belongs to nobody: a copied name must never run commands with the other player's level.
+        """
+        found = self.chatCandidates(line, prefixes or self.chatPrefixes)
+        if len(found) == 1:
+            return found[0][0], found[0][1].lstrip(' ')
+        if found:
+            self.warning('Chat line ignored: it fits the names of several players (slots %s): %r',
+                         ', '.join(str(c.cid) for c, _ in found), line)
+        else:
+            self.debug('No client found for chat line %r', line)
+        return None, None
+
+    def OnSay(self, action, data, match=None):
+        client, text = self.findSpeaker(data)
+        if not client or not text:
             return None
-        return self.getEvent('EVT_CLIENT_SAY', msg[1], client)
+        return self.getEvent('EVT_CLIENT_SAY', text, client)
 
     def OnShutdowngame(self, action, data, match=None):
         #self.game.mapEnd()
@@ -323,14 +359,10 @@ class AbstractParser(b3.parser.Parser):
         return None
 
     def OnSayteam(self, action, data, match=None):
-        msg = data.split(': ', 1)
-        if not len(msg) == 2:
+        client, text = self.findSpeaker(data)
+        if not client or not text:
             return None
-
-        client = self.clients.getByName(msg[0])
-        if client:
-            return self.getEvent('EVT_CLIENT_TEAM_SAY', msg[1], client, client.team)
-        return None
+        return self.getEvent('EVT_CLIENT_TEAM_SAY', text, client, client.team)
 
     def OnExit(self, action, data, match=None):
         self.game.mapEnd()

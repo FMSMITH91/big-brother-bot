@@ -443,36 +443,6 @@ class Sof2Parser(AbstractParser):
 
         return self.getEvent('EVT_GAME_ROUND_START', self.game)
 
-    def OnSay(self, action, data, match=None):
-        # 3:59 say: XLR8or: general chat
-        msg = data.split(': ', 1)
-        if not len(msg) == 2:
-            return None
-
-        client = self.clients.getByExactName(msg[0])
-
-        if client:
-            self.verbose('OnSay: client found: %s' % client.name)
-            return self.getEvent('EVT_CLIENT_SAY', msg[1], client)
-        else:
-            self.verbose('OnSay: no client found!')
-            return None
-
-    def OnSayteam(self, action, data, match=None):
-        # 4:06 sayteam: XLR8or: teamchat
-        msg = data.split(': ', 1)
-        if not len(msg) == 2:
-            return None
-
-        client = self.clients.getByExactName(msg[0])
-
-        if client:
-            self.verbose('OnSayTeam: client found: %s' % client.name)
-            return self.getEvent('EVT_CLIENT_TEAM_SAY', msg[1], client, client.team)
-        else:
-            self.verbose('OnSayTeam: no client found!')
-            return None
-
     def OnHit(self, action, data, match=None):
         # Hit: 0 0 520 368 0: xlr8or hit xlr8or at location 520 for 368
         # Hit: cid acid hitloc damage aweap: text

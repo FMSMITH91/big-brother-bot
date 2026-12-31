@@ -318,35 +318,6 @@ class WopParser(AbstractParser):
         self.game.startRound()
         return self.getEvent('EVT_GAME_ROUND_START', self.game)
 
-    def OnSay(self, action, data, match=None):
-        # 3:59 say: XLR8or: general chat
-        msg = data.split(': ', 1)
-        if not len(msg) == 2:
-            return None
-
-        client = self.clients.getByExactName(msg[0])
-        if client:
-            self.verbose('Client found: %s' % client.name)
-            return self.getEvent('EVT_CLIENT_SAY', msg[1], client)
-        else:
-            self.verbose('No client found!')
-            return None
-
-    def OnSayteam(self, action, data, match=None):
-        # 4:06 sayteam: XLR8or: teamchat
-        msg = data.split(': ', 1)
-        if not len(msg) == 2:
-            return None
-
-        client = self.clients.getByExactName(msg[0])
-
-        if client:
-            self.verbose('Client found: %s' % client.name)
-            return self.getEvent('EVT_CLIENT_TEAM_SAY', msg[1], client, client.team)
-        else:
-            self.verbose('No client found!')
-            return None
-
     def OnKill(self, action, data, match=None):
         """
          0:   MOD_UNKNOWN, Unknown Means od Death, shouldn't occur at all
