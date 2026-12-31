@@ -572,6 +572,10 @@ class Test_chat_line(IourtTestCase):
         for line in self.LINES:
             for parser in self.each():
                 parser.server.players['0'] = ('Evil', GUID_JACK, '9.9.9.9', 'RED')
+                # this line only makes B3 look who is there, and the log did not show him yet
+                self.assertIsNone(self.speaker(parser, line % ('0', 'Evil')))
+                self.assertIsNone(self.speaker(parser, line % ('0', 'Evil')))
+                self.connect(parser, '0', 'Evil', GUID_JACK, '9.9.9.9')
                 self.assertEqual(('0', 'Evil'), self.speaker(parser, line % ('0', 'Evil')))
                 evil = parser.clients.getByCID('0')
                 self.assertEqual((GUID_JACK, 0), (evil.guid, evil.maxLevel))
@@ -579,7 +583,76 @@ class Test_chat_line(IourtTestCase):
     def test_player_not_known_yet(self):
         for parser in self.each():
             parser.server.players['5'] = ('Jack', GUID_JACK, '9.9.9.9', 'RED')
+            self.assertIsNone(self.speaker(parser, 'say: 5 Jack: !hi'))
             self.assertEqual(('5', 'Jack'), self.speaker(parser, 'say: 5 Jack: !hi'))
+
+    def impostor_kicked_and_admin_on_his_slot(self, parser):
+        """
+        B3 kicks a player with the name of the admin, who then joins on the same slot. B3 did not read these lines yet.
+        """
+        parser.parseLine('ClientDisconnect: 0')
+        self.connect(parser, '5', 'Boss', GUID_JACK, '9.9.9.9')
+        parser.clients.getByCID('5').kick('bye')
+        parser.server.players = {'5': ('Boss', GUID_JOE, '1.2.3.4', 'RED')}
+        self.now += 60
+
+    def admin_joins(self, parser):
+        parser.parseLine('ClientDisconnect: 5')
+        self.connect(parser, '5', 'Boss', GUID_JOE, '1.2.3.4')
+
+    def test_old_lines_of_a_player_with_the_name_of_the_next_one(self):
+        for line in self.LINES:
+            for parser in self.each():
+                self.impostor_kicked_and_admin_on_his_slot(parser)
+                parser.warning = Mock()
+                for count in 1, 2, 3:  # the first one makes B3 look up the admin
+                    self.assertIsNone(self.speaker(parser, line % ('5', 'Boss')))
+                    self.assertEqual(count, parser.warning.call_count)
+                    self.now += 60
+                self.assertEqual(100, parser.clients.getByCID('5').maxLevel)
+                self.admin_joins(parser)
+                self.assertEqual(('5', 'Boss'), self.speaker(parser, line % ('5', 'Boss')))
+                self.assertEqual(100, parser.clients.getByCID('5').maxLevel)
+                self.assertEqual(3, parser.warning.call_count)
+
+    def events(self, parser, line):
+        """
+        Return the keys of the events of a line which have a player, those of his connection excepted.
+        """
+        parser.queueEvent.reset_mock()
+        parser.parseLine(line)
+        events = [c[0][0] for c in parser.queueEvent.call_args_list]
+        return [key for key in (parser.getEventKey(e.type) for e in events if e.client)
+                if key not in ('EVT_CLIENT_CONNECT', 'EVT_CLIENT_AUTH', 'EVT_CLIENT_TEAM_CHANGE')]
+
+    def test_old_lines_without_a_name(self):
+        common = ('ClientBegin: 5', 'Item: 5 ut_item_helmet', 'Item: 5 team_CTF_redflag', 'Bomb was planted by 5',
+                  'Bombholder is 5', 'Flag: 5 2: team_CTF_blueflag', 'Kill: 5 7 16: Boss killed Jim by UT_MOD_SPAS',
+                  'Hit: 7 5 1 19: Boss hit Jim in the Helmet')
+        later = ('Radio: 5 - 7 - 2 - "New Alley" - "hi"', 'Callvote: 5 - "map x"', 'Vote: 5 - 2', 'ClientSpawn: 5',
+                 'FlagCaptureTime: 5: 1234', 'ClientJumpRunStarted: 5 - way: 1', 'SurvivorWinner: 5',
+                 'ClientSavePosition: 5 - 335.3 - 67.4 - -23.8', 'Freeze: 5 7 16: Boss froze Jim by UT_MOD_SPAS')
+        for version in VERSIONS:
+            for line in common + (later if version != '41' else ()):
+                for parser in self.each(versions=(version,)):
+                    for key in ('RADIO', 'CALLVOTE', 'VOTE', 'SPAWN', 'JUMP_RUN_START', 'SURVIVOR_WINNER', 'POS_SAVE',
+                                'FREEZE'):
+                        parser.Events.createEvent('EVT_CLIENT_' + key, key)
+                    parser.Events.createEvent('EVT_FLAG_CAPTURE_TIME', 'time')
+                    self.connect(parser, '7', 'Jim', 'C' * 32, '7.7.7.7')
+                    self.impostor_kicked_and_admin_on_his_slot(parser)
+                    for _ in 1, 2:
+                        self.assertEqual([], self.events(parser, line), line)
+                    self.admin_joins(parser)
+                    self.assertEqual(1, len(self.events(parser, line)), line)
+
+    def test_after_a_pause(self):
+        for parser in self.each():
+            self.impostor_kicked_and_admin_on_his_slot(parser)
+            # WHEN the lines of the change are skipped
+            parser.unpause()
+            # THEN
+            self.assertEqual(('5', 'Boss'), self.speaker(parser, 'say: 5 Boss: !hi'))
 
     def test_colors(self):
         for parser in self.each():

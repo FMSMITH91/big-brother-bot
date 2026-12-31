@@ -798,6 +798,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
             bclient['team'] = self.getTeam(bclient['team'])
 
         self.verbose('Parsed user info: %s' % bclient)
+        self._noteLogPlayer(action, bclient)
 
         if bclient:
 
@@ -919,7 +920,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         msg_id = match.group('msg_id')
         location = match.group('location')
         text = match.group('text')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -929,7 +930,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
     def OnCallvote(self, action, data, match=None):
         cid = match.group('cid')
         vote_string = match.group('vote_string')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -938,7 +939,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
     def OnVote(self, action, data, match=None):
         cid = match.group('cid')
         value = match.group('value')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -961,7 +962,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         # FlagCaptureTime: 1: 1125480101
         cid = match.group('cid')
         captime = int(match.group('captime'))
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -972,7 +973,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         way_id = match.group('way_id')
         attempt_num = match.group('attempt_num')
         attempt_max = match.group('attempt_max')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -986,7 +987,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         way_time = match.group('way_time')
         attempt_num = match.group('attempt_num')
         attempt_max = match.group('attempt_max')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -1000,7 +1001,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         way_id = match.group('way_id')
         attempt_num = match.group('attempt_num')
         attempt_max = match.group('attempt_max')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -1011,7 +1012,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
     def OnClientsaveposition(self, action, data, match=None):
         cid = match.group('cid')
         position = float(match.group('x')), float(match.group('y')), float(match.group('z'))
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -1020,7 +1021,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
     def OnClientloadposition(self, action, data, match=None):
         cid = match.group('cid')
         position = float(match.group('x')), float(match.group('y')), float(match.group('z'))
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -1030,12 +1031,12 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         cid = match.group('cid')
         tcid = match.group('tcid')
         position = float(match.group('x')), float(match.group('y')), float(match.group('z'))
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
         
-        target = self.getByCidOrJoinPlayer(tcid)
+        target = self.getLineClient(tcid)
         if not target:
             self.debug('No target client found')
             return None
@@ -1045,7 +1046,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
     def OnClientspawn(self, action, data, match=None):
         # ClientSpawn: 0
         cid = match.group('cid')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -1056,7 +1057,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
     def OnClientmelted(self, action, data, match=None):
         # ClientMelted: 0
         cid = match.group('cid')
-        client = self.getByCidOrJoinPlayer(cid)
+        client = self.getLineClient(cid)
         if not client:
             self.debug('No client found')
             return None
@@ -1073,7 +1074,7 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
         if data in ('Blue', 'Red'):
             return self.getEvent('EVT_SURVIVOR_WIN', data=data)
         else:
-            client = self.getByCidOrJoinPlayer(data)
+            client = self.getLineClient(data)
             if not client:
                 self.debug('No client found')
                 return None
@@ -1081,12 +1082,12 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
 
     def OnFreeze(self, action, data, match=None):
         # 6:37 Freeze: 0 1 16: Fenix froze Biddle by UT_MOD_SPAS
-        victim = self.getByCidOrJoinPlayer(match.group('cid'))
+        victim = self.getLineClient(match.group('cid'))
         if not victim:
             self.debug('No victim')
             return None
 
-        attacker = self.getByCidOrJoinPlayer(match.group('acid'))
+        attacker = self.getLineClient(match.group('acid'))
         if not attacker:
             self.debug('No attacker')
             return None
@@ -1101,12 +1102,12 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
 
     def OnThawoutstarted(self, action, data, match=None):
         # ThawOutStarted: 0 1: Fenix started thawing out Biddle
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
+        client = self.getLineClient(match.group('cid'))
         if not client:
             self.debug('No client')
             return None
 
-        target = self.getByCidOrJoinPlayer(match.group('tcid'))
+        target = self.getLineClient(match.group('tcid'))
         if not target:
             self.debug('No target')
             return None
@@ -1115,12 +1116,12 @@ class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
 
     def OnThawoutfinished(self, action, data, match=None):
         # ThawOutFinished: 0 1: Fenix thawed out Biddle
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
+        client = self.getLineClient(match.group('cid'))
         if not client:
             self.debug('No client')
             return None
 
-        target = self.getByCidOrJoinPlayer(match.group('tcid'))
+        target = self.getLineClient(match.group('tcid'))
         if not target:
             self.debug('No target')
             return None
