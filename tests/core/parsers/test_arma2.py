@@ -23,6 +23,7 @@
 # ################################################################### #
 
 import unittest
+import b3
 from unittest.mock import Mock, patch, call
 from mockito import when
 from b3.fake import FakeClient
@@ -679,6 +680,19 @@ class Test_player_identities(EventParsingTestCase):
         self.assertFalse(self.parser.clients.getByCID('0').guid)
         self.parser.routeBattleyeEvent('Verified GUID (%s) of player #0 Boss' % self.JOE)
         self.assertEqual(self.JOE, self.parser.clients.getByCID('0').guid)
+
+    def test_unusual_names_survive_a_sync(self):
+        for name in ('A^1B', 'Bob ', 'Joe (Lobby)'):
+            self.join('3', name, '1.1.1.3', self.JOE)
+            client = self.parser.clients.getByCID('3')
+            for listed, team in ((name, b3.TEAM_UNKNOWN), (name + ' (Lobby)', self.parser.getTeam('lobby'))):
+                self.parser.output.write = Mock(return_value='Players on server:\n[#] [IP Address]:[Port] [Ping] [GUID] '
+                    '[Name]\n-----\n0   1.1.1.1:2304  47  %s(OK) Boss\n3   1.1.1.3:2304  47  %s(OK) %s\n(2 players in '
+                    'total)\n' % (self.BOSS, self.JOE, listed))
+                self.parser.clients.sync()
+                self.assertIs(client, self.parser.clients.getByCID('3'), listed)
+                self.assertEqual(team, client.team, listed)
+            client.disconnect()
 
     def test_player_back_in_another_slot(self):
         self.join('5', 'Boss', '1.1.1.1', self.BOSS)

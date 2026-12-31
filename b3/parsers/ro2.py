@@ -781,6 +781,10 @@ class Ro2Parser(Parser):
             
             # try to get the client by guid
             client = self.clients.getByGUID(uid)
+            if client and client.cid != cl['playerid']:
+                # he came back under another player id: syncDeletions() would drop him because the old one is gone
+                client.disconnect()
+                client = None
             if not client:
                 self.debug('Adding client')
                 self.debug(cl)

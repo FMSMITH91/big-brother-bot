@@ -818,6 +818,25 @@ class AbstractParser(b3.parser.Parser):
         self.debug('Players on server: %s' % players)
         return players
 
+    @staticmethod
+    def _lobbyInName(player):
+        """
+        Return the name of a player listed as in the lobby, supposing that ' (Lobby)' is part of his name.
+        """
+        return '%s (Lobby)' % player['name']
+
+    def _isListedName(self, client, player):
+        """
+        Tell whether the client is the one of this line of the player list. The list marks the players in the lobby with
+        ' (Lobby)' after their name, which can also be the end of a name: the line does not tell, so correct it here.
+        """
+        if has_name(self, client, player['name']):
+            return True
+        if player['lobby'] and has_name(self, client, self._lobbyInName(player)):
+            player['name'], player['lobby'] = self._lobbyInName(player), False
+            return True
+        return False
+
     def authorizeClients(self):
         """
         Authorise clients from player list
@@ -843,7 +862,7 @@ class AbstractParser(b3.parser.Parser):
             if client:
                 if ((client.authed and c.get('verified') == 'OK' and c_guid == client.guid) or
                     (not client.authed and c.get('verified') == '?') or
-                    (not client.authed and c.get('verified') == '-')) and c.get('name') == client.name:
+                    (not client.authed and c.get('verified') == '-')) and self._isListedName(client, c):
                     self.debug('Client found on server: %s' % client.name)
                     mlist[cid] = client
                     self.debug('Lobby is %s ' % c['lobby'])

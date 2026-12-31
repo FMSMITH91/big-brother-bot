@@ -102,6 +102,18 @@ class Test_chat(Ro2TestCase):
         self.assertEqual([BOSS[1]], self.speakers('Boss', 'hello'))
         self.assertEqual(1, len(self.parser.clients.getList()))
 
+    def test_first_command_after_coming_back_under_another_player_id(self):
+        self.page = players_page((BOSS[0], BOSS[1], '2', '300'))
+        self.assertEqual([BOSS[1]], self.speakers('Boss', '!help'))
+        self.assertEqual(['300'], [c.cid for c in self.parser.clients.getList()])
+
+    def test_players_who_swapped_ids(self):
+        self.page = players_page(BOSS, ('Joe', JOE, '2', '257'))
+        self.parser.retrievePlayerList()
+        self.page = players_page(BOSS[:3] + ('257',), ('Joe', JOE, '2', '256'))
+        self.assertEqual([BOSS[1]], self.speakers('Boss', '!help'))
+        self.assertEqual([JOE], self.speakers('Joe', '!help'))
+
 
 class Test_main_loop(Ro2TestCase):
 
