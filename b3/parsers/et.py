@@ -178,7 +178,7 @@ class EtParser(AbstractParser):
         AbstractParser.OnClientuserinfo(self, action, data, match)
         cid = data.split(' ', 1)[0]
         client = self.clients.getByCID(cid)
-        if client and not client.guid:
+        if client and not client.guid and self.slotRows(cid).get(cid, {}).get('local') != 'bot':
             # the game log has no cl_guid (vanilla 2.60b and ET: Legacy print the Userinfo line only to the
             # console): ask the server, as the q3 parser does
             userinfo = self.queryClientUserInfoByCid(cid)
@@ -196,7 +196,7 @@ class EtParser(AbstractParser):
 
     def findSpeaker(self, line, prefixes=None):
         client, text = AbstractParser.findSpeaker(self, line, prefixes)
-        if client and line.startswith('^7' + client.exactName[:-2] + '^7: '):
+        if client and line.startswith('^7' + self.playerNames()[client.cid][1] + '^7: '):
             text = self._reChatColor.sub('', text, 1)
         return client, text
 
@@ -274,6 +274,10 @@ class EtParser(AbstractParser):
 
     def OnSayteamc(self, action, data, match=None):
         #1536:34sayteamc: 17: ^1[^7DP^1]^4Timekiller: ^4ammo ^2here !!!!!
+        self.verifyPendingSlots()
+        if match.group('cid') in self._slotChecks:
+            self.warning('Chat line ignored: the player on slot %s is not verified yet', match.group('cid'))
+            return None
         client = self.clients.getByCID(match.group('cid'))
         if not client:
             self.debug('no client - attempt join')
@@ -286,6 +290,10 @@ class EtParser(AbstractParser):
 
     def OnSayc(self, action, data, match=None):
         #1536:17sayc: 0: ^w[^2AS^w]^2Lead:  sorry...
+        self.verifyPendingSlots()
+        if match.group('cid') in self._slotChecks:
+            self.warning('Chat line ignored: the player on slot %s is not verified yet', match.group('cid'))
+            return None
         client = self.clients.getByCID(match.group('cid'))
         if not client:
             self.debug('no client - attempt join')

@@ -32,7 +32,7 @@ class Server(object):
         if self.ioq3 and cmd.startswith('dumpuser ') and cmd.split(' ')[1] in self.players:
             return dumpuser_reply(self.players[cmd.split(' ')[1]])
         rows = ''.join('%3s     0   48 %s^7            0 %s       1773 25000\n' % (cid, p['name'], p['ip'])
-                       for cid, p in sorted(self.players.items()))
+                       for cid, p in sorted(self.players.items(), key=lambda i: int(i[0])))
         return fake_rcon(HEADER + rows, list(self.players.values()), sent=self.sent)(cmd)
 
     def add(self, cid, name, guid, ip):
@@ -114,7 +114,7 @@ class Test_slot_identity(Q3FamilyTestCase):
             for speaker in ('Boss', 'Evil'):
                 self.assertEqual([], self.said(parser, '0:10 say: %s: !kick Joe' % speaker), name)
             self.server.down = False
-            parser._slotChecks['0']['next'] = 0
+            parser._slotChecks['0']['next'] = parser._rconSilentUntil = 0  # some seconds later
             self.assertEqual([('0', '!help')], self.said(parser, '0:10 say: Evil: !help'), name)
             self.assertIn(EVIL, parser.clients.getByCID('0').guid, name)
 

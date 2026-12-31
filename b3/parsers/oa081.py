@@ -507,12 +507,12 @@ class Oa081Parser(AbstractParser):
     def OnTell(self, action, data, match=None):
         # 5:27 tell: woekele to XLR8or: test
         # both names are compared with the connected players: see findSpeaker
-        found = [(client, target, text) for client, rest in self.chatCandidates(data, lambda name: (name + ' to ',))
-                 for target, text in self.chatCandidates(rest, self.chatPrefixes)]
-        if len(found) != 1:
-            self.debug('Private message ignored: it fits %s pairs of players: %r', len(found), data)
+        client, rest = AbstractParser.findSpeaker(self, data, lambda name: (name + ' to ',))
+        if not client:
             return None
-        client, target, text = found[0]
+        target, text = AbstractParser.findSpeaker(self, rest)
+        if not target:
+            return None
         text = self.chatText(text.lstrip(' '))
         if text and ord(text[:1]) == 21:
             text = text[1:]
@@ -676,7 +676,7 @@ class Oa081Parser(AbstractParser):
         cl_guid             201AB4BBC40B4EC7445B49CE82D209EC
         teamoverlay         0
         """
-        data = self.write('dumpuser %s' % cid)
+        data = self.askServer('dumpuser %s' % cid)
         if not data:
             return None
 

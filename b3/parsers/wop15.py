@@ -565,7 +565,7 @@ class Wop15Parser(AbstractParser):
         """
         if not -1 < int(cid) < 64:
             return None
-        data = self.write('dumpuser %s' % cid)
+        data = self.askServer('dumpuser %s' % cid)
         if not data:
             return None
         
@@ -588,6 +588,10 @@ class Wop15Parser(AbstractParser):
     def getByCidOrJoinPlayer(self, cid):
         if int(cid) > 63:
             self.debug("A client cid cannot be over 63 ! received : %s" % cid)
+            return None
+        self.verifyPendingSlots()
+        if cid in self._slotChecks:
+            self.debug('The player on slot %s is not verified yet', cid)
             return None
         client = self.clients.getByCID(cid)
         if client is None:

@@ -585,7 +585,7 @@ class Smg11Parser(AbstractParser):
         cg_latentCmds       0
         cg_plOut            0
         """
-        data = self.write('dumpuser %s' % cid)
+        data = self.askServer('dumpuser %s' % cid)
         if not data:
             return None
 

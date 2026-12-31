@@ -53,6 +53,9 @@ class AbstractParser(b3.parser.Parser):
     OutputClass = rcon.Rcon
     PunkBuster = None
 
+    # sync() returns None when the server gave no player list: {} means that nobody is connected (see Clients.sync)
+    emptySyncIsReliable = True
+
     _clientConnectID = None
     _logSync = 2
 
@@ -221,12 +224,20 @@ class AbstractParser(b3.parser.Parser):
 
         match, action, data, client, target = m
         if self._verifySlots:
-            if action == 'clientconnect':
+            self.identifyPlayers()
+            if action == 'initgame':
+                self.forgetSlotRows()
+            elif action == 'clientconnect':
                 self.slotConnected(data.split(' ', 1)[0], match.groupdict().get('cl_guid'))
             elif action == 'clientdisconnect':
                 self._slotChecks.pop(data, None)
-            elif action in ('clientuserinfo', 'clientuserinfochanged') and not self.slotVerified(data):
-                return
+                self._slotNames.pop(data, None)
+                self._slotRetries.pop(data, None)
+                self._slotsConnected.discard(data)
+            elif action in ('clientuserinfo', 'clientuserinfochanged'):
+                self.rememberName(data)
+                if not self.slotVerified(data):
+                    return
 
         func = 'On%s' % string.capwords(action).replace(' ', '')
         
@@ -318,17 +329,154 @@ class AbstractParser(b3.parser.Parser):
     _verifySlots = False
     _slotRetryDelay = 5   # seconds between two rcon verifications of a slot
     _slotRowsMaxAge = 3   # seconds a rcon status answer may serve the players of one map change
+    _rconSilence = 10     # seconds without identity queries after one the server did not answer
+    _rconBudget = 5       # seconds the identity queries may block the log reading ...
+    _rconBudgetPeriod = 20  # ... in this many seconds
+    _rconSpent = (0, 0)   # (start of the period, seconds spent in it)
+    _rconSilentUntil = 0
+    _slotRowsCache = (0, {})
+    _nextIdentify = 0     # when an unknown speaker may be looked up again
+    _namesPending = False  # the players who were there before B3 are not known by name yet
 
     @property
     def _slotChecks(self):
         """
-        {cid: {'line': last userinfo log line or None, 'name': name in it, 'next': time of the next rcon query}}
+        {cid: {'line': last userinfo log line or None, 'since': time of the ClientConnect line,
+        'next': time of the next rcon query}}
         """
         try:
             return self.__slot_checks
         except AttributeError:
             self.__slot_checks = {}
             return self.__slot_checks
+
+    @property
+    def _slotNames(self):
+        """
+        {cid: (name, userinfo log line or None)} for every player on the server, those without a Client included: a
+        player B3 could not identify must still make a copied name ambiguous.
+        """
+        try:
+            return self.__slot_names
+        except AttributeError:
+            self.__slot_names = {}
+            return self.__slot_names
+
+    @property
+    def _slotRetries(self):
+        """
+        {cid: (time of the next try, delay after it)} for the players identifyPlayers() could not identify.
+        """
+        try:
+            return self.__slot_retries
+        except AttributeError:
+            self.__slot_retries = {}
+            return self.__slot_retries
+
+    @property
+    def _slotsConnected(self):
+        """
+        The slots with a ClientConnect line since the rcon status rows were forgotten.
+        """
+        try:
+            return self.__slots_connected
+        except AttributeError:
+            self.__slots_connected = set()
+            return self.__slots_connected
+
+    def forgetSlotRows(self):
+        """
+        Another game starts: the rows in the cache may show the players of the one before.
+        """
+        self._slotRowsCache = (0, {})
+        self._slotsConnected.clear()
+
+    def rememberName(self, line):
+        """
+        Note the name in a "<cid> <userinfo>" log line.
+        """
+        if ' ' in line:
+            bclient = self.parseUserInfo(line)
+            if bclient.get('name'):
+                self._slotNames[bclient['cid']] = (bclient['name'], line)
+
+    def rememberStatusNames(self, rows):
+        """
+        Note the names in rcon status, for the players the game log did not name yet.
+        """
+        self._namesPending = rows is None
+        for cid, row in (rows or {}).items():
+            self._slotNames.setdefault(cid, (re.sub(r'\^7$', '', row['name']), None))
+
+    def joinConnectedPlayers(self):
+        """
+        The game log only names the players who join or change something: get the others from rcon status.
+        """
+        if self._verifySlots:
+            self.rememberStatusNames(self.getStatusRows())
+
+    def mayAskServer(self, limited=True):
+        """
+        Whether askServer() would send a query now.
+        """
+        now = time.time()
+        start, spent = self._rconSpent
+        return now >= self._rconSilentUntil and \
+            (not limited or spent < self._rconBudget or now - start > self._rconBudgetPeriod)
+
+    def askServer(self, command, limited=True):
+        """
+        Send an identity query (status, dumpuser) and return the answer, '' without one.
+        They run while the game log is read. After an unanswered one none is sent for some time, and together they
+        may only take _rconBudget seconds per period: what they were for stays unverified and is tried again.
+        :param limited: False when no log is read yet (B3 is starting)
+        """
+        if not self.mayAskServer(limited):
+            return ''
+        now = time.time()
+        start, spent = self._rconSpent
+        if now - start > self._rconBudgetPeriod:
+            start, spent = now, 0
+        data = self.write(command)
+        self._rconSpent = (start, spent + time.time() - now)
+        if not data:
+            self._rconSilentUntil = time.time() + self._rconSilence
+        return data or ''
+
+    @staticmethod
+    def nameKey(text):
+        """
+        Return what is left of a name or chat line whatever the game does to a name. The name in the userinfo and in
+        rcon status is the one the player sent; the game cleans it (g_client.c ClientCleanName): some colour codes, a
+        '^' at the end and leading or repeated spaces go.
+        """
+        text = re.sub(r'[\x00-\x1f\x7f]', '', text)
+        text = re.sub(r'\^.', '', text)
+        return re.sub(r'[ ^]', '', text).lower()
+
+    def mayBeSpeaker(self, line, name, prefixes):
+        """
+        Whether the game may have written this line for a player who sent this name.
+        :param prefixes: see chatCandidates
+        """
+        key = self.nameKey(name) or 'unnamedplayer'  # ClientCleanName's name for a player without one
+        line_key = self.nameKey(line)
+        for prefix in prefixes('\0'):
+            start, _, end = prefix.partition('\0')
+            start, end = self.nameKey(start), self.nameKey(end)
+            if line_key.startswith(start + key + end):
+                return True
+            if len(name) >= 31:
+                # names are cut after 31 (rcon status) to 35 characters
+                rest = line_key[len(start):]
+                if rest.startswith((key, 'unnamedplayer' + end)):
+                    return True
+                at = rest.find(end, 1)
+                while at > 0:
+                    if key.startswith(rest[:at]):
+                        return True
+                    at = rest.find(end, at + 1)
+        return False
 
     @staticmethod
     def portOf(address):
@@ -348,6 +496,9 @@ class AbstractParser(b3.parser.Parser):
         A ClientConnect line was logged for this slot.
         :param guid: the player's guid, for the games which log it there
         """
+        if cid in self._slotsConnected:
+            self.forgetSlotRows()  # connected twice without leaving
+        self._slotsConnected.add(cid)
         client = self.clients.getByCID(cid)
         if not client or client.hide:
             self._slotChecks.pop(cid, None)
@@ -355,7 +506,7 @@ class AbstractParser(b3.parser.Parser):
             self._slotChecks.pop(cid, None)
             self.keepOrDropClient(client, guid)
         else:
-            self._slotChecks[cid] = {'line': None, 'name': None, 'next': 0}
+            self._slotChecks[cid] = {'line': None, 'since': time.time(), 'next': 0}
 
     def keepOrDropClient(self, client, guid, ip=None):
         """
@@ -367,12 +518,14 @@ class AbstractParser(b3.parser.Parser):
         self.info('Slot %s now has another player: disconnecting %s', client.cid, client.name)
         client.disconnect()
 
-    def slotRows(self, cid=None):
+    def slotRows(self, cid=None, since=None):
         """
-        Return the rcon status rows, asking the server again when they are old or do not have the given slot.
+        Return the rcon status rows, asking the server again when they are old, or do not have the given slot and are
+        older than the given time.
         """
-        asked, rows = getattr(self, '_slotRowsCache', (0, {}))
-        if time.time() - asked > self._slotRowsMaxAge or (cid is not None and cid not in rows):
+        asked, rows = self._slotRowsCache
+        if time.time() - asked > self._slotRowsMaxAge or \
+                (cid is not None and cid not in rows and (since is None or asked <= since)):
             rows = self.getStatusRows() or {}
             self._slotRowsCache = (time.time(), rows)
         return rows
@@ -393,7 +546,7 @@ class AbstractParser(b3.parser.Parser):
         bclient = {}
         if line and ' ' in line:
             bclient = self.parseUserInfo(line)
-            check['line'], check['name'] = line, bclient.get('name')
+            check['line'] = line
 
         guid = self.userinfoGuid(bclient)
         if guid:
@@ -405,9 +558,15 @@ class AbstractParser(b3.parser.Parser):
             return False
         check['next'] = time.time() + self._slotRetryDelay
 
-        row = self.slotRows(cid).get(cid) or {}
+        row = self.slotRows(cid, check['since']).get(cid) or {}
         ip, port = row.get('ip'), row.get('port')
-        if (client.bot and not ip) or (client.guid and ip and port and ip == client.ip and port == getattr(client, 'port', None)):
+        if row.get('local') == 'bot':
+            # a bot has no guid to ask for: a player who was on the slot is gone
+            del self._slotChecks[cid]
+            if client.guid and not client.bot:
+                self.keepOrDropClient(client, 'BOT' + cid)
+            return True
+        if (client.guid and ip and port and ip == client.ip and port == getattr(client, 'port', None)):
             # still the same connection: no need to ask for the guid
             del self._slotChecks[cid]
             return True
@@ -429,7 +588,7 @@ class AbstractParser(b3.parser.Parser):
         Try again to verify the slots the server gave no answer for, and use the userinfo kept for them.
         """
         for cid, check in list(self._slotChecks.items()):
-            if self.slotVerified(cid=cid) and check['line']:
+            if cid in self._slotChecks and self.slotVerified(cid=cid) and check['line']:
                 self.OnClientuserinfochanged('clientuserinfochanged', check['line'])
 
     def discoverPlayers(self, handler):
@@ -438,24 +597,30 @@ class AbstractParser(b3.parser.Parser):
         identify (two players with one name) becomes a guest without a guid: his chat must not be taken for another's.
         :param handler: the parser's userinfo handler, called with (None, "<cid> <userinfo>")
         """
-        for cid, row in (self.getStatusRows() or {}).items():
+        rows = self.getStatusRows(limited=False)
+        self.rememberStatusNames(rows)
+        for cid, row in (rows or {}).items():
             if self.clients.getByCID(cid):
                 continue
+            self._rconSpent = (0, 0)  # no log is read yet
             userinfo = self.queryClientUserInfoByCid(cid)
             if userinfo:
                 handler(None, userinfo)
             if row.get('ip') and not self.clients.getByCID(cid):
                 self.clients.newClient(cid, name=re.sub(r'\^7$', '', row['name']), ip=row['ip'], state=b3.STATE_ALIVE)
 
-    def dropGhosts(self, clients):
+    def dropGhosts(self, cids):
         """
-        Disconnect the clients whose slot is empty on the server (it restarted without logging their leaving).
+        Forget the players whose slot is empty on the server (it restarted without logging their leaving).
         """
         rows = self.slotRows()
-        for client in clients:
-            if rows and client.cid not in rows and not client.bot:
-                self.info('Slot %s is empty on the server: disconnecting %s', client.cid, client.name)
-                client.disconnect()
+        for cid in cids:
+            if rows and cid not in rows:
+                self._slotNames.pop(cid, None)
+                client = self.clients.getByCID(cid)
+                if client:
+                    self.info('Slot %s is empty on the server: disconnecting %s', cid, client.name)
+                    client.disconnect()
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -469,48 +634,100 @@ class AbstractParser(b3.parser.Parser):
         """
         return name + ':',
 
+    def playerNames(self):
+        """
+        Return {cid: (client or None, name)} of every player on the server, the name in the server's own spelling.
+        """
+        names = {cid: (None, name or 'UnnamedPlayer') for cid, (name, _) in list(self._slotNames.items())}
+        for client in self.clients.getList():
+            name = client.exactName[:-2]  # Client.exactName is the coloured name plus '^7'
+            if self._slotNames.get(client.cid, (None, None))[1]:
+                name = names[client.cid][1]  # from the last userinfo line; rcon status cuts long names
+            if name:
+                names[client.cid] = (client, name)
+        return names
+
     def chatCandidates(self, line, prefixes):
         """
-        Return [(client, rest of the line), ...] for every connected player whose name fits the start of the line.
+        Return {cid: (client or None, rest of the line)} of the players whose name fits the start of the line.
         :param prefixes: a function returning the possible line starts for a name
         """
-        found = []
-        for client in self.clients.getList():
-            name = client.exactName[:-2]  # Client.exactName is the name in the server's own spelling, plus '^7'
-            for prefix in prefixes(name) if name else ():
+        found = {}
+        for cid, (client, name) in self.playerNames().items():
+            for prefix in prefixes(name):
                 if line.startswith(prefix):
-                    found.append((client, line[len(prefix):]))
+                    found[cid] = (client, line[len(prefix):])
                     break
         return found
+
+    def speakers(self, line, prefixes):
+        """
+        Return chatCandidates() and the slots of all players who may have said the line: these, and those whose name
+        the game may write in the same way.
+        """
+        found = self.chatCandidates(line, prefixes)
+        return found, [cid for cid, (_, name) in self.playerNames().items()
+                       if cid in found or found and self.mayBeSpeaker(line, name, prefixes)]
 
     def findSpeaker(self, line, prefixes=None):
         """
         Return (client, text) for a "<name>: <text>" chat line, or (None, None).
 
         SECURITY: these games log chat with the player's name only. Names are not unique and may contain ': ', so the
-        whole line is compared with every connected player's name, and a line which fits no player, or more than one,
-        belongs to nobody: a copied name must never run commands with the other player's level.
+        whole line is compared with every player's name, and a line which fits no player, or more than one, belongs to
+        nobody: a copied name must never run commands with the other player's level.
         """
         prefixes = prefixes or self.chatPrefixes
         if self._verifySlots:
+            if self._namesPending:
+                self.rememberStatusNames(self.getStatusRows())
+                if self._namesPending:
+                    self.warning('Chat line ignored: the server did not say yet who is connected: %r', line)
+                    return None, None
             self.verifyPendingSlots()
-        found = self.chatCandidates(line, prefixes)
-        if self._verifySlots and len(found) > 1:
-            self.dropGhosts([c for c, _ in found])
-            found = self.chatCandidates(line, prefixes)
-        for cid, check in self._slotChecks.items():
-            if any(c.cid == cid for c, _ in found) or \
-                    (check['name'] and any(line.startswith(p) for p in prefixes(check['name']))):
-                self.warning('Chat line ignored: the player on slot %s is not verified yet: %r', cid, line)
-                return None, None
-        if len(found) == 1:
-            return found[0][0], found[0][1].lstrip(' ')
-        if found:
+        found, cids = self.speakers(line, prefixes)
+        if self._verifySlots and len(cids) > 1:
+            self.dropGhosts(cids)
+            found, cids = self.speakers(line, prefixes)
+        if len(cids) > 1:
             self.warning('Chat line ignored: it fits the names of several players (slots %s): %r',
-                         ', '.join(str(c.cid) for c, _ in found), line)
-        else:
+                         ', '.join(sorted(cids)), line)
+        elif not found:
             self.debug('No client found for chat line %r', line)
+        elif cids[0] in self._slotChecks:
+            self.warning('Chat line ignored: the player on slot %s is not verified yet: %r', cids[0], line)
+        else:
+            client, text = found[cids[0]]
+            if client:
+                return client, text.lstrip(' ')
+            self.warning('Chat line ignored: the player on slot %s is not identified yet: %r', cids[0], line)
         return None, None
+
+    def identifyPlayers(self):
+        """
+        Try again to verify the pending slots, and to identify the players the server gave no userinfo for when they
+        joined: they have no client, so their bans were not checked. Runs with the log lines, at most every
+        _slotRetryDelay seconds, and ever less often for a player who stays unknown.
+        """
+        now = time.time()
+        if now < self._nextIdentify:
+            return
+        self._nextIdentify = now + self._slotRetryDelay
+        self.verifyPendingSlots()
+        for cid, (_, line) in list(self._slotNames.items()):
+            if self.clients.getByCID(cid) or cid in getattr(self, '_counter', ()):
+                self._slotRetries.pop(cid, None)
+                continue
+            after, delay = self._slotRetries.get(cid, (0, self._slotRetryDelay))
+            if now < after:
+                continue
+            if not self.mayAskServer():
+                break
+            self._slotRetries[cid] = (now + delay, min(delay * 2, 300))
+            if line:
+                self.OnClientuserinfochanged('clientuserinfochanged', line)
+            elif hasattr(self, 'getByCidOrJoinPlayer'):
+                self.getByCidOrJoinPlayer(cid)
 
     def OnSay(self, action, data, match=None):
         client, text = self.findSpeaker(data)
@@ -592,8 +809,10 @@ class AbstractParser(b3.parser.Parser):
             return None
 
         data = '%s %s' % (_id, data)
-        if self._verifySlots and not self.slotVerified(data):
-            return None
+        if self._verifySlots:
+            self.rememberName(data)
+            if not self.slotVerified(data):
+                return None
         return self.OnClientuserinfo(action, data, match)
 
     def OnKill(self, action, data, match=None):
@@ -1021,15 +1240,28 @@ class AbstractParser(b3.parser.Parser):
             i += 1
         return ''.join(out)
 
-    def getStatusRows(self):
+    # the address column of the parsers' status patterns, and what it may hold: NET_AdrToString gives "bot" for bots
+    _statusAddress = (r'(?P<ip>[0-9.]+):(?P<port>[0-9-]+)\s+', r'(?P<ip>[0-9.]+)\s+')
+    _anyStatusAddress = r'(?:(?P<ip>[0-9.]+)(?::(?P<port>[0-9-]+))?|(?P<local>bot|\S+))\s+'
+
+    def getStatusRows(self, limited=True):
         """
-        Return {slot: row} from rcon status, players still connecting (CNCT) included; None without an answer.
+        Return {slot: row} from rcon status, players still connecting (CNCT) and bots (row['local'] is 'bot')
+        included; None without an answer.
         """
-        data = self.write('status')
+        data = self.askServer('status', limited)
         if not data:
             return None
+        return self.parseStatusRows(data)
+
+    def parseStatusRows(self, data):
         regex = self.getStatusRegex(data)
-        regex = re.compile(regex.pattern.replace('(?P<ping>[0-9]+)', '(?P<ping>[0-9]+|CNCT|ZMBI)'), regex.flags)
+        pattern = regex.pattern.replace('(?P<ping>[0-9]+)', '(?P<ping>[0-9]+|CNCT|ZMBI)')
+        for address in self._statusAddress:
+            if address in pattern:
+                pattern = pattern.replace(address, self._anyStatusAddress)
+                break
+        regex = re.compile(pattern, regex.flags)
         rows = {}
         for line in data.split('\n'):
             m = regex.match(line.strip())
@@ -1054,10 +1286,12 @@ class AbstractParser(b3.parser.Parser):
         cl_guid             201AB4BBC40B4EC7445B49CE82D209EC
         """
         cid = str(cid)
-        rows = self.getStatusRows() or {}
+        rows = self.slotRows(cid)
         row = rows.get(cid)
         if not row:
             self.debug('dumpuser: slot %s is not in status', cid)
+            return None
+        if row.get('local') == 'bot':
             return None
         # a slot which is being verified: B3's client may be a former player
         client = self.clients.getByCID(cid) if cid not in self._slotChecks else None
@@ -1071,7 +1305,7 @@ class AbstractParser(b3.parser.Parser):
             self.debug('dumpuser: slot %s has no unique sendable name (%r): asking by slot', cid, name)
             target = cid
 
-        data = self.write('dumpuser %s' % target)
+        data = self.askServer('dumpuser %s' % target)
         if not data:
             return None
         if data.split('\n')[0].strip() != "userinfo":
@@ -1091,10 +1325,14 @@ class AbstractParser(b3.parser.Parser):
         if self.cleanName(info.get('name', '')).lower() != name.lower():
             self.warning('dumpuser %s answered for %r, not for slot %s (%r): ignored', target, info.get('name'), cid, name)
             return None
-        m = re.match(r'^([0-9.]+)(?::[0-9-]+)?$', info.get('ip', ''))
+        m = re.match(r'^([0-9.]+)(?::([0-9-]+))?$', info.get('ip', ''))
         reply_ip = m.group(1) if m else None
         if row.get('ip') and reply_ip and reply_ip != row['ip']:
             self.warning('dumpuser %s answered with IP %s, but slot %s is at %s: ignored', target, reply_ip, cid, row['ip'])
+            return None
+
+        if m and row.get('ip') and row.get('port') and m.group(2) and m.group(2) != row['port']:
+            self.warning('dumpuser %s answered with another port than slot %s has: ignored', target, cid)
             return None
 
         return "%s " % cid + ''.join("\\%s\\%s" % (k, v) for k, v in info.items())
@@ -1208,7 +1446,13 @@ class AbstractParser(b3.parser.Parser):
         players = self.getPlayerList(maxRetries=4)
         if players:
             return players
-        return players if self.getStatusRows() == {} else None
+        data = self.write('status')
+        if not data or not re.search(r'^\s*num\s+score\s', data, re.MULTILINE):
+            return None  # no answer, or not a player list (i.e. "Bad rconpassword")
+        # a line which starts like a player's but is not understood is not "nobody"
+        unknown = [line for line in data.split('\n') if re.match(r'\s*[0-9]+\s+-?[0-9]+\s+\S', line)
+                   and not re.search(r'\s(?:bot|unknown|loopback)\s+-?[0-9]+\s+[0-9]+\s*$', line)]
+        return None if unknown else players
 
     def sync(self):
         """
