@@ -23,6 +23,7 @@
 # ################################################################### #
 
 from textwrap import dedent
+from unittest.mock import Mock
 from tests.plugins.callvote import CallvoteTestCase
 
 class Test_events(CallvoteTestCase):
@@ -168,3 +169,20 @@ class Test_events(CallvoteTestCase):
         self.console.parseLine('''VotePassed: 1 - 3 - "reload"''')
         # THEN
         self.assertIsNone(self.p.callvote)
+
+    def test_vote_type_unknown_to_the_plugin(self):
+        # GIVEN
+        self.init()
+        self.mike.connects("1")
+        self.bill.connects("2")
+        self.p.warning = Mock()
+        # WHEN
+        self.p.onCallvote(self.console.getEvent('EVT_CLIENT_CALLVOTE', client=self.mike, data='g_newcvar 1'))
+        # THEN
+        self.assertEqual('could not handle callvote (%s) : %s', self.p.warning.call_args[0][0])
+
+    def test_sql_is_portable(self):
+        # PostgreSQL refuses NULL for a SERIAL column and the "LIMIT offset, count" form
+        self.assertRegex(self.p.sql['q1'], r'INSERT INTO callvote \(client_id, type, ')
+        self.assertNotIn('NULL', self.p.sql['q1'])
+        self.assertNotRegex(self.p.sql['q2'], r'LIMIT \d+\s*,')

@@ -22,11 +22,16 @@
 #                                                                     #
 # ################################################################### #
 
+import json
+import os
+import time
+
+from unittest.mock import patch
 from mockito import when
 from b3 import TEAM_FREE
 from b3.plugins.jumper import JumperPlugin
 from tests import logging_disabled
-from tests.plugins.jumper import JumperTestCase
+from tests.plugins.jumper import JumperTestCase, MAPDATA_JSON
 
 
 class Test_commands(JumperTestCase):
@@ -346,3 +351,23 @@ class Test_commands(JumperTestCase):
         self.mike.says('!map f00')
         # THEN
         self.assertListEqual(['do you mean: ut4_mars_b1, ut42_jupiter, ut42_bstjumps_u2?'], self.mike.message_history)
+
+    def test_release_date_does_not_depend_on_the_time_zone(self):
+        # GIVEN
+        self.console.game.mapName = 'ut4_uranus_beta1a'
+        self.p._maps_data_from_api = json.loads(MAPDATA_JSON)
+        self.addCleanup(time.tzset)
+        for zone in ('UTC', 'Asia/Tokyo', 'America/Los_Angeles'):
+            with patch.dict(os.environ, {'TZ': zone}):
+                time.tzset()
+                self.mike.clearMessageHistory()
+                # WHEN
+                self.mike.says('!mapinfo')
+            # THEN
+            self.assertIn('it has been released on Wed, 16 Jan 2013', self.mike.message_history)
+
+    def test_insert_statements_name_their_columns(self):
+        # PostgreSQL refuses NULL for a SERIAL column
+        for key in ('jr7', 'jw2'):
+            self.assertRegex(self.p.sql[key], r'INSERT INTO \w+ \(\w+, ')
+            self.assertNotIn('NULL', self.p.sql[key])

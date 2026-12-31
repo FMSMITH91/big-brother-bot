@@ -54,8 +54,9 @@ class CallvotePlugin(b3.plugin.Plugin):
     }
 
     sql = {
-        'q1': """INSERT INTO callvote VALUES (NULL, %s, %s, %s, %s, %s, %s, %s)""",
-        'q2': """SELECT c1.name, c2.* FROM callvote AS c2 INNER JOIN clients AS c1 ON c1.id = c2.client_id ORDER BY time_add DESC LIMIT 0, 1""",
+        'q1': """INSERT INTO callvote (client_id, type, data, max_num, num_yes, num_no, time_add)
+                 VALUES (%s, %s, %s, %s, %s, %s, %s)""",
+        'q2': """SELECT c1.name, c2.* FROM callvote AS c2 INNER JOIN clients AS c1 ON c1.id = c2.client_id ORDER BY c2.time_add DESC LIMIT 1""",
     }
 
     ####################################################################################################################
@@ -142,7 +143,6 @@ class CallvotePlugin(b3.plugin.Plugin):
 
         cl = self.callvote['client']
         tp = self.callvote['type']
-        lv = self.callvoteminlevel[tp]
 
         # only perform checks on the current callvote if there is more
         # than 1 player being able to vote. If there is just 1 player in
@@ -156,6 +156,7 @@ class CallvotePlugin(b3.plugin.Plugin):
         try:
 
             # checking required user level
+            lv = self.callvoteminlevel[tp]
             if cl.maxLevel < lv:
                 self.veto()
                 self.debug('aborting callvote (%s) : no sufficient level for %s <@%s>', tp, cl.name, cl.id)
