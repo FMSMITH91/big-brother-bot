@@ -333,5 +333,6 @@ class Test_etlegacy(EtTestCase):
         self.assertEqual(['!time', 'hi', 'ok'], [e.data for e in self.events('EVT_CLIENT_TEAM_SAY')])
 
     def test_vanilla_chat_still_parsed(self):
-        self.console.parseLine('0:03 say: Big Joe: !help')
+        # vanilla ET logs the coloured name as it is (g_cmds.c G_Say: "say: %s: %s\n", pers.netname)
+        self.console.parseLine('0:03 say: ^1Big Joe^7: !help')
         self.assertEqual(['!help'], [e.data for e in self.events('EVT_CLIENT_SAY')])

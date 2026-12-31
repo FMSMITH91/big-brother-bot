@@ -76,6 +76,7 @@ TEAM_BASED_GAMETYPES = (GAMETYPE_TFFA, GAMETYPE_CTL, GAMETYPE_TSYC, GAMETYPE_BB)
 class Wop15Parser(AbstractParser):
 
     gameName = 'wop15'
+    _verifySlots = True
 
     _line_length = 65
     _line_color_prefix = ''
@@ -224,6 +225,9 @@ class Wop15Parser(AbstractParser):
                 # update existing client
                 bclient['ip'] = client.ip
                 self.updateClientFromUserinfo(client, bclient)
+            else:
+                # his bans are to be checked although he may never write or kill
+                self.getByCidOrJoinPlayer(bclient['cid'])
 
     def OnClientdisconnect(self, action, data, match=None):
         client = self.clients.getByCID(data)
@@ -564,7 +568,7 @@ class Wop15Parser(AbstractParser):
         """
         if not -1 < int(cid) < 64:
             return None
-        data = self.write('dumpuser %s' % cid)
+        data = self.askServer('dumpuser %s' % cid, cid=str(cid))
         if not data:
             return None
         
@@ -573,20 +577,15 @@ class Wop15Parser(AbstractParser):
             self.debug('Client %s probably disconnected but its character is still hanging in game...' % cid)
             return None
 
-        datatransformed = "%s " % cid
-        for line in data.split('\n'):
-            if line.strip() == "userinfo" or line.strip() == "--------":
-                continue
-
-            var = line[:20].strip()
-            val = line[20:].strip()
-            datatransformed += "\\%s\\%s" % (var, val)
-
-        return datatransformed
+        return self.serverUserinfo(cid, self.parseDumpuser(data), self.slotRows(str(cid)).get(str(cid)))
 
     def getByCidOrJoinPlayer(self, cid):
         if int(cid) > 63:
             self.debug("A client cid cannot be over 63 ! received : %s" % cid)
+            return None
+        self.verifySlot(cid)
+        if cid in self._slotChecks:
+            self.debug('The player on slot %s is not verified yet', cid)
             return None
         client = self.clients.getByCID(cid)
         if client is None:
@@ -616,6 +615,13 @@ class Wop15Parser(AbstractParser):
     #   B3 PARSER INTERFACE IMPLEMENTATION                                                                             #
     #                                                                                                                  #
     ####################################################################################################################
+
+    def ban(self, client, reason='', admin=None, silent=False, *kwargs):
+        cid = client if isinstance(client, str) else client.cid
+        AbstractParser.ban(self, client, reason, admin, silent)
+        if cid is not None:
+            # ioquake3's banAddr does not disconnect the player
+            self.write(self.getCommand('kick', cid=cid))
 
     def getNextMap(self):
         pass

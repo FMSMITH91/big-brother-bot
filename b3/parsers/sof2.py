@@ -37,6 +37,7 @@ from b3.functions import prefixText
 class Sof2Parser(AbstractParser):
 
     gameName = 'sof2'
+    _verifySlots = True
     privateMsg = False
     PunkBuster = None
     IpsOnly = False
@@ -52,7 +53,8 @@ class Sof2Parser(AbstractParser):
     _line_color_prefix = ''
 
     _commands = {
-        'ban': 'addip %(cid)s',
+        # addip takes an address, not a slot: B3 kicks a banned player when he comes back
+        'ban': 'clientkick %(cid)s',
         'kick': 'clientkick %(cid)s',
         'message': 'say %(message)s',
         'say': 'say %(message)s',
@@ -214,11 +216,7 @@ class Sof2Parser(AbstractParser):
             self.info('map is: %s' % self.game.mapName)
 
         # initialize connected clients
-        plist = self.getPlayerList()
-        for cid, c in plist.items():
-            userinfostring = self.queryClientUserInfoByName(cid, c['name'])
-            if userinfostring:
-                self.OnClientuserinfo(None, userinfostring)
+        self.discoverPlayers(self.OnClientuserinfo)
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -309,10 +307,6 @@ class Sof2Parser(AbstractParser):
         # 0 \ip\145.99.135.000:-12553\cl_guid\XXXXD914662572D3649B94B1EA5F921\cl_punkbuster\0\details\5\name\xlr8or...
         bot = False
         bclient = self.parseUserInfo(data)
-        if 'name' in bclient:
-            # remove spaces from name
-            bclient['name'] = bclient['name'].replace(' ', '')
-
         # split port from ip field
         if 'ip' in bclient:
             if bclient['ip'] == 'bot':
@@ -326,9 +320,6 @@ class Sof2Parser(AbstractParser):
                 bclient['ip'] = ip_port_data[0]
                 if len(ip_port_data) > 1:
                     bclient['port'] = ip_port_data[1]
-
-        if 'team' in bclient:
-            bclient['team'] = self.getTeam(bclient['team'])
 
         if 'cl_guid' in bclient and not 'pbid' in bclient and self.PunkBuster:
             bclient['pbid'] = bclient['cl_guid']
@@ -399,7 +390,7 @@ class Sof2Parser(AbstractParser):
         if bclient:
             client = self.clients.getByCID(bclient['cid'])
 
-            if client_id:
+            if client_id == bclient['cid']:
                 bclient['cl_guid'] = self._clientConnectGuid
                 self._clientConnectGuid = None
                 bclient['ip'] = self._clientConnectIp
@@ -411,6 +402,16 @@ class Sof2Parser(AbstractParser):
                 bclient['ip'] = client.ip
                 self.updateClientFromUserinfo(client, bclient)
             else:
+                if 'cl_guid' not in bclient or 'ip' not in bclient:
+                    # no ClientConnect line was seen for him (he was there before B3): ask the server
+                    userinfo = self.queryClientUserInfoByCid(bclient['cid'])
+                    if not userinfo:
+                        self.debug('Slot %s: the server does not identify this player yet', bclient['cid'])
+                        return None
+                    userinfo = self.parseUserInfo(userinfo)
+                    bclient['ip'] = userinfo.get('ip', '').partition(':')[0]
+                    bclient['cl_guid'] = userinfo.get('cl_guid') or bclient['ip']
+
                 # make a new client
                 client = self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],
                                                 state=b3.STATE_ALIVE, guid=bclient['cl_guid'],
@@ -442,36 +443,6 @@ class Sof2Parser(AbstractParser):
         self.game.startRound()
 
         return self.getEvent('EVT_GAME_ROUND_START', self.game)
-
-    def OnSay(self, action, data, match=None):
-        # 3:59 say: XLR8or: general chat
-        msg = data.split(': ', 1)
-        if not len(msg) == 2:
-            return None
-
-        client = self.clients.getByExactName(msg[0])
-
-        if client:
-            self.verbose('OnSay: client found: %s' % client.name)
-            return self.getEvent('EVT_CLIENT_SAY', msg[1], client)
-        else:
-            self.verbose('OnSay: no client found!')
-            return None
-
-    def OnSayteam(self, action, data, match=None):
-        # 4:06 sayteam: XLR8or: teamchat
-        msg = data.split(': ', 1)
-        if not len(msg) == 2:
-            return None
-
-        client = self.clients.getByExactName(msg[0])
-
-        if client:
-            self.verbose('OnSayTeam: client found: %s' % client.name)
-            return self.getEvent('EVT_CLIENT_TEAM_SAY', msg[1], client, client.team)
-        else:
-            self.verbose('OnSayTeam: no client found!')
-            return None
 
     def OnHit(self, action, data, match=None):
         # Hit: 0 0 520 368 0: xlr8or hit xlr8or at location 520 for 368
@@ -558,16 +529,9 @@ class Sof2Parser(AbstractParser):
             return None
 
         ## Fix attacker
-        if match.group('aweap') in (
-                self.MOD_MM1_GRENADE_LAUNCHER, self.MOD_RPG7_LAUNCHER, self.MOD_M84_GRENADE, self.MOD_SMOHG92_GRENADE,
-                self.MOD_ANM14_GRENADE, self.MOD_M15_GRENADE, self.MOD_WATER, self.MOD_FALLING, self.MOD_SUICIDE,
-                self.MOD_TRIGGER_HURT, self.MOD_M4_ASSAULT_RIFLE_ALT, self.MOD_M84_GRENADE_ALT,
-                self.MOD_SMOHG92_GRENADE_ALT, self.MOD_ANM14_GRENADE_ALT, self.MOD_M15_GRENADE_ALT):
-
-            # those kills should be considered suicides
-            self.debug('OnKill: mm1_grenade_launcher/rpg7_launcher/m84_grenade/smohg92_grenade/anm14/m15_grenade/water/'
-                       'suicide/trigger_hurt/m4_assault_rifle_alt/m84_grenade_alt/smohg92_grenade_alt/anm14_alt/'
-                       'm15_grenade_alt should be suicides')
+        if weapon in (self.MOD_WATER, self.MOD_FALLING, self.MOD_SUICIDE, self.MOD_TRIGGER_HURT):
+            # those kills should be considered suicides (explosives are not: the log names who fired them)
+            self.debug('OnKill: water/falling/suicide/trigger_hurt should be suicides')
             attacker = victim
         else:
             attacker = self.clients.getByCID(match.group('acid'))
@@ -695,58 +659,3 @@ class Sof2Parser(AbstractParser):
                 self.queueEvent(self.getEvent('EVT_CLIENT_JOIN', client=client))
 
         return None
-
-    def queryClientUserInfoByName(self, cid, name):
-        """
-        ]\\dumpuser xlr8or
-        Player xlr8or is not on the server
-
-        ]\\dumpuser xlr8or
-        userinfo
-        --------
-        ip                  145.99.135.000:-12892
-        cl_guid             XXXXD914662572D3649B94B1EA5F921
-        cl_punkbuster       0
-        details             5
-        name                xlr8or
-        rate                9000
-        snaps               20
-        identity            NPC_Sam/sam_gladstone
-        cl_anonymous        0
-        cg_predictItems     1
-        cg_antiLag          1
-        cg_autoReload       1
-        cg_smoothClients    0
-        team_identity       shopguard1
-        outfitting          GACAA
-        """
-        data = self.write('dumpuser %s' % name)
-        if not data:
-            return None
-
-        if data.split('\n')[0] != "userinfo":
-            self.debug("Dumpuser %s returned : %s" % (name, data))
-            self.debug('Client probably disconnected but its character is still hanging in game...')
-            return None
-
-        datatransformed = "%s " % cid
-        for line in data.split('\n'):
-            if line.strip() == "userinfo" or line.strip() == "--------":
-                continue
-
-            var = line[:20].strip()
-            val = line[20:].strip()
-            datatransformed += "\\%s\\%s" % (var, val)
-
-        #self.debug(datatransformed)
-        return datatransformed
-
-    def getByNameOrJoinPlayer(self, name):
-        client = self.clients.getByExactName(name)
-        if client:
-            return client
-        else:
-            userinfostring = self.queryClientUserInfoByName('-1', name)
-            if userinfostring:
-                self.OnClientuserinfo(None, userinfostring)
-            return self.clients.getByExactName(name)

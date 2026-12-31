@@ -33,6 +33,8 @@ import string
 import b3.parsers.cod5
 import b3.parsers.q3a.rcon
 
+from b3.parsers.q3a.abstractParser import LogLines
+
 from threading import Timer
 
 
@@ -280,7 +282,9 @@ class Cod7Parser(b3.parsers.cod5.Cod5Parser):
                        'new size of the log.' % (str(self.input.tell()), str(filestats.st_size)) )
             self.input.seek(0, os.SEEK_END)
             self._partialLine = ''
-        return self.completeLines(self.input.readlines())
+        with self._logLock:
+            self._logLines = LogLines(self.completeLines(self.input.readlines()))
+            return self._logLines
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -302,26 +306,19 @@ class Cod7Parser(b3.parsers.cod5.Cod5Parser):
             self.verbose2('Invalid GUID: %s' %codguid)
             codguid = None
 
-        client = self.getClient(match)
+        client = self.clients.getByCID(cid)
+        if client and self.isOtherPlayer(client, codguid):
+            self.debug('Slot %s has the player with guid %r now: disconnecting %s', cid, codguid, client.name)
+            client.disconnect()
+            client = None
+
         if client:
             self.verbose2('Client object already exists')
-            # lets see if the name/guids match for this client, prevent player mixups after mapchange (not with PunkBuster enabled)
-            if not self.PunkBuster:
-                if self.IpsOnly:
-                    # this needs testing since the name cleanup code may interfere with this next condition
-                    if name != client.name:
-                        self.debug('This is not the correct client (%s <> %s): disconnecting' %(name, client.name))
-                        client.disconnect()
-                        return None
-                    else:
-                        self.verbose2('client.name in sync: %s == %s' %(name, client.name))
-                else:
-                    if codguid != client.guid:
-                        self.debug('This is not the correct client (%s <> %s): disconnecting' %(codguid, client.guid))
-                        client.disconnect()
-                        return None
-                    else:
-                        self.verbose2('client.guid in sync: %s == %s' %(codguid, client.guid))
+            if self.IpsOnly and not self.PunkBuster and name != client.name:
+                # this needs testing since the name cleanup code may interfere with this condition
+                self.debug('This is not the correct client (%s <> %s): disconnecting..' % (name, client.name))
+                client.disconnect()
+                return None
 
             # update existing client
             client.state = b3.STATE_ALIVE
@@ -330,11 +327,11 @@ class Cod7Parser(b3.parsers.cod5.Cod5Parser):
             # Join-event for mapcount reasons and so forth
             return self.getEvent('EVT_CLIENT_JOIN', client=client)
         else:
-            if self._counter.get(cid) and self._counter.get(cid) != 'Disconnected':
+            if self._counter.get(cid) and self._counter.get(cid) != 'Disconnected' and self._isJoining(cid, codguid):
                 self.verbose('cid: %s already in authentication queue: aborting join...' %cid)
                 return None
 
-            self._counter[cid] = 1
+            self._startJoining(cid, codguid)
             t = Timer(2, self.newPlayer, (cid, codguid, name))
             t.daemon = True  # a pending timer must never keep B3 alive at shutdown
             t.start()
