@@ -175,8 +175,8 @@ class CodParser(AbstractParser):
                    r'(?P<team>[a-z]+);'
                    r'(?P<name>[^;]+);)$', re.IGNORECASE),
 
-        # tell like events
-        re.compile(r'^(?P<action>[a-z]+);'
+        # tell like events (one letter: a kill, damage or join line which fits none of its own formats)
+        re.compile(r'^(?P<action>(?!say)[a-z]{2,});'
                    r'(?P<data>'
                    r'(?P<guid>[^;]+);'
                    r'(?P<cid>[0-9]{1,2});'
@@ -187,12 +187,19 @@ class CodParser(AbstractParser):
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # say like events
-        re.compile(r'^(?P<action>[a-z]+);'
+        re.compile(r'^(?P<action>[a-z]{2,});'
                    r'(?P<data>'
                    r'(?P<guid>[^;]+);'
                    r'(?P<cid>[0-9]{1,2});'
                    r'(?P<name>[^;]+);'
                    r'(?P<text>.*))$', re.IGNORECASE),
+
+        # join and quit: whatever follows the slot is the name
+        re.compile(r'^(?P<action>[JQ]);'
+                   r'(?P<data>'
+                   r'(?P<guid>[^;]+);'
+                   r'(?P<cid>[0-9]{1,2});'
+                   r'(?P<name>.+))$', re.IGNORECASE),
 
         # all other events
         re.compile(r'^(?P<action>[A-Z]);'
@@ -201,6 +208,13 @@ class CodParser(AbstractParser):
                    r'(?P<cid>[0-9]{1,2});'
                    r'(?P<name>[^;]+))$', re.IGNORECASE)
     )
+
+    # a player may leave or come with these lines: see AbstractParser.slotChanged()
+    _reSlotChange = re.compile(r'^[ \t]*(?:[0-9:.]+[ \t]*)?[JQ];[^;\n]*;([0-9]+);', re.IGNORECASE | re.MULTILINE)
+
+    # a kill or damage line without its two names
+    _reKillFields = re.compile(r'^(?P<head>[KD];[^;]+;[0-9-]{1,2};[a-z]*);(?P<names>.+);'
+                               r'(?P<tail>[a-z0-9_-]+;[0-9.]+;[A-Z_]+;[a-z_]+)$', re.IGNORECASE)
 
     # num score ping guid   name            lastmsg address               qport rate
     # --- ----- ---- ------ --------------- ------- --------------------- ----- -----
@@ -286,6 +300,44 @@ class CodParser(AbstractParser):
 
         self.setVersionExceptions()
         self.debug('Parser started')
+
+    ####################################################################################################################
+    #                                                                                                                  #
+    #   PARSING                                                                                                        #
+    #                                                                                                                  #
+    ####################################################################################################################
+
+    def getLineParts(self, line):
+        """
+        Parse a log line returning extracted tokens.
+        :param line: The line to be parsed
+        """
+        return AbstractParser.getLineParts(self, self.joinNames(line))
+
+    def joinNames(self, line):
+        """
+        Return a kill or damage line without the ';' in the players' names, '' when it is not clear where they end.
+        SECURITY: a name with ';' in it moves the fields after it. The attacker's part is only taken from where the guid
+        is the one of the player on that slot.
+        """
+        text = re.sub(self._lineClear, '', line, count=1)
+        m = self._reKillFields.match(text)
+        if not m or m.group('names').count(';') <= 4:
+            return line
+        fields = m.group('names').split(';')
+        found, known = [], True
+        for i in range(1, len(fields) - 3):
+            guid, cid, team = fields[i:i + 3]
+            if not re.match(r'(?:-1|[0-9]{1,2})$', cid) or not re.match(r'[a-z]*$', team, re.IGNORECASE):
+                continue
+            if cid == '-1' and not guid or cid != '-1' and self.isValidGuid(guid):
+                client = self.clients.getByCID(cid)
+                known = known and (cid == '-1' or bool(client) and self.isKnownPlayer(client, guid))
+                found.append(','.join(fields[:i]) + ';%s;%s;%s;' % (guid, cid, team) + ','.join(fields[i + 3:]))
+        if len(found) != 1 or not known:
+            self.warning('Log line ignored: the names in it have a ";" and it is not clear who the attacker is: %r', line)
+            return ''
+        return '%s;%s;%s' % (m.group('head'), found[0], m.group('tail'))
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -568,14 +620,28 @@ class CodParser(AbstractParser):
         """
         return bool(codguid) and len(codguid) >= self._guidLength
 
+    def logGuid(self, client):
+        """
+        Return the guid the game log has for this client, or None when B3 does not know it.
+        """
+        known = client.data.get('codguid')
+        if not known and not self.PunkBuster and not self.IpsOnly:
+            known = client.guid
+        return known
+
+    def isKnownPlayer(self, client, codguid):
+        """
+        Whether this guid of the game log is known to be the client's.
+        """
+        known = self.logGuid(client)
+        return bool(known) and not client.hide and b3.functions.fuzzyGuidMatch(known, codguid)
+
     def isOtherPlayer(self, client, codguid):
         """
         Whether a log line with this guid is not about the client B3 has on the slot. Quit lines get lost when the
         log is not read, and with PunkBuster or IpsOnly the client's guid is not the one in the log.
         """
-        known = client.data.get('codguid')
-        if not known and not self.PunkBuster and not self.IpsOnly:
-            known = client.guid
+        known = self.logGuid(client)
         if client.hide or client.bot or not known:
             return False
         return not self.isValidGuid(codguid) or not b3.functions.fuzzyGuidMatch(known, codguid)
@@ -589,7 +655,8 @@ class CodParser(AbstractParser):
         codguid = line.get('aguid' if attacker else 'guid')
         if client and self.isOtherPlayer(client, codguid):
             self.debug('Slot %s has the player with guid %r now, not %s', client.cid, codguid, client.name)
-            if self.isValidGuid(codguid):
+            # only the first player of a line is sure: a name with ';' in it may move the fields of the second one
+            if self.isValidGuid(codguid) and not attacker:
                 client.disconnect()
             return None
         return client
@@ -611,6 +678,74 @@ class CodParser(AbstractParser):
         """
         return cid not in (self._joining or {}) or self._joining[cid] == codguid
 
+    @staticmethod
+    def guidForm(guid):
+        """
+        Return what the guids of one kind have in common: short decimal numbers (CoD, CoD2, CoD5) have any length up to
+        10, the others (32 or 16 hexadecimal digits, the 17 to 20 digits of a steam or CoD4x id) a fixed one.
+        """
+        return 'number' if guid.isdigit() and len(guid) <= 10 else len(guid)
+
+    def isAuthenticated(self, cid, codguid, sp):
+        """
+        Whether the player the server has on the slot is the one with this guid in the game log. PunkBuster and IpsOnly
+        take the identity from the server, so it has to be his and not that of somebody who came later.
+        A server whose status shows another kind of guid than its log cannot be compared: that is not a difference. Two
+        guids of the same kind which differ are two players.
+        """
+        rows = self.statusRows() if self.PunkBuster else {str(cid): sp}
+        if rows is None:
+            return False  # no answer: tried again later
+        row = rows.get(str(cid))
+        if not row:
+            if rows:
+                self.debug('Slot %s is not in rcon status', cid)
+            return not rows
+        if sp.get('ip') and row.get('ip') and sp['ip'] != row['ip']:
+            self.debug('Slot %s: PunkBuster has the address %s and status %s', cid, sp['ip'], row['ip'])
+            return False
+        guid = row.get('guid')
+        if not self.isValidGuid(guid) or not self.isValidGuid(codguid) or b3.functions.fuzzyGuidMatch(guid, codguid):
+            return True
+        if self.guidForm(guid) != self.guidForm(codguid):
+            self.debug('Slot %s: status has the guid %s, of another kind than %s in the log', cid, guid, codguid)
+            return True
+        self.warning('Slot %s: the server has a player with guid %s there, the log one with %s: not authenticated', cid,
+                     guid, codguid)
+        return False
+
+    def statusRows(self):
+        """
+        Return {slot: row} from rcon status or None without an answer, also with PunkBuster (whose player list does not have the guid of the log).
+        """
+        data = self.write('status')
+        if not data:
+            return None
+        regex = self.getStatusRegex(data)
+        rows = {}
+        for line in data.split('\n'):
+            m = re.match(regex, line.strip())
+            if m:
+                rows.setdefault(m.group('slot'), m.groupdict())
+        return rows
+
+    def _stillJoining(self, cid, codguid, name):
+        """
+        Whether the slot still waits for the authentication of this player: its lines are read while the timer runs.
+        """
+        if not self._counter.get(cid):
+            self.verbose('newPlayer thread no longer needed: key no longer available')
+            return False
+        if not self._isJoining(cid, codguid):
+            self.debug('Slot %s has another player now: %s is not authenticated there', cid, name)
+            return False
+        if self._counter.get(cid) == 'Disconnected':
+            self.debug('%s disconnected: removing from authentication queue' % name)
+            self._counter.pop(cid)
+            self._drop_pending_says(cid)
+            return False
+        return True
+
     def newPlayer(self, cid, codguid, name):
         """
         Build a new client using data in the authentication queue.
@@ -621,19 +756,20 @@ class CodParser(AbstractParser):
         if not self.working:
             # B3 is shutting down: end the retry chain instead of re-arming it
             return None
-        if not self._counter.get(cid):
-            self.verbose('newPlayer thread no longer needed: key no longer available')
-            return None
-        if not self._isJoining(cid, codguid):
-            self.debug('Slot %s has another player now: %s is not authenticated there', cid, name)
-            return None
-        if self._counter.get(cid) == 'Disconnected':
-            self.debug('%s disconnected: removing from authentication queue' % name)
-            self._counter.pop(cid)
-            self._drop_pending_says(cid)
+        if not self._stillJoining(cid, codguid, name):
             return None
         self.debug('newClient: %s, %s, %s' % (cid, codguid, name))
         sp = self.connectClient(cid)
+        if sp and (self.PunkBuster or self.IpsOnly) and not self.isAuthenticated(cid, codguid, sp):
+            self._drop_pending_says(cid)
+            sp = None
+        # SECURITY: the answer is about now. It is not about him when somebody joined or left the slot in the part of the
+        # log B3 has not handled yet (this runs in a thread of its own: the line it handles now is one of them)
+        if sp and self.slotChanged(cid, current=True):
+            self.debug('Slot %s: the log has more to read about who is there', cid)
+            sp = None
+        if not self._stillJoining(cid, codguid, name):
+            return None
         # PunkBuster is enabled, using PB guid
         if sp and self.PunkBuster:
             self.debug('sp: %s' % sp)
@@ -736,10 +872,12 @@ class CodParser(AbstractParser):
         except Exception as e:
             self.warning('Could not get the list of connected players: %s', e)
             return
+        # PunkBuster has its own guids: the one the game logs is in rcon status
+        rows = self.statusRows() if self.PunkBuster and players else players
         for cid, p in players.items():
             if self.clients.getByCID(cid) or self._counter.get(cid):
                 continue
-            codguid = p.get('guid')
+            codguid = ((rows or {}).get(cid) or {}).get('guid')
             if not self.isValidGuid(codguid):
                 codguid = None
             self.debug('%s was already connected: authenticating...', p.get('name'))
@@ -879,7 +1017,7 @@ class CodParser(AbstractParser):
         self.verbose('authorizeClients() = %s' % players)
         for cid, p in players.items():
             sp = self.clients.getByCID(cid)
-            if sp:
+            if sp and not self.slotChanged(cid, current=True):
                 # Only set provided data, otherwise use the currently set data
                 sp.ip = p.get('ip', sp.ip)
                 sp.pbid = p.get('pbid', sp.pbid)
@@ -887,7 +1025,7 @@ class CodParser(AbstractParser):
                     sp.guid = p.get('ip', sp.guid)
                 else:
                     sp.guid = p.get('guid', sp.guid)
-                sp.data = p
+                sp.data = dict(p, codguid=self.logGuid(sp))
                 sp.auth()
 
 #--LogLineFormats---------------------------------------------------------------

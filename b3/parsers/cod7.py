@@ -33,6 +33,8 @@ import string
 import b3.parsers.cod5
 import b3.parsers.q3a.rcon
 
+from b3.parsers.q3a.abstractParser import LogLines
+
 from threading import Timer
 
 
@@ -280,7 +282,9 @@ class Cod7Parser(b3.parsers.cod5.Cod5Parser):
                        'new size of the log.' % (str(self.input.tell()), str(filestats.st_size)) )
             self.input.seek(0, os.SEEK_END)
             self._partialLine = ''
-        return self.completeLines(self.input.readlines())
+        with self._logLock:
+            self._logLines = LogLines(self.completeLines(self.input.readlines()))
+            return self._logLines
 
     ####################################################################################################################
     #                                                                                                                  #

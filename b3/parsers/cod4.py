@@ -279,7 +279,7 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
             else:
                 sp = self.clients.getByCID(cid)
 
-            if sp:
+            if sp and (self.PunkBuster or not self.slotChanged(cid, current=True)):
                 # Only set provided data, otherwise use the currently set data
                 sp.ip   = p.get('ip', sp.ip)
                 sp.pbid = p.get('pbid', sp.pbid)
@@ -287,7 +287,7 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
                     sp.guid = p.get('ip', sp.guid)
                 else:
                     sp.guid = p.get('guid', sp.guid)
-                sp.data = p
+                sp.data = dict(p, codguid=self.logGuid(sp))
                 sp.auth()
 
 ########################################################################################################################
