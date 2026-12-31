@@ -632,3 +632,34 @@ class StorageAPITest(object):
         self.storage.setClient(Client(guid="rtyrtyrty", name="jack", groupBits=136))
         self.assertEqual({'bill', 'jack'}, {c.name for c in self.storage.getClientsMatching({'&group_bits': 128})})
         self.assertEqual([], self.storage.getClientsMatching({'&group_bits': 64}))
+
+    def test_getClient_query_error_is_not_an_unknown_client(self):
+        self.storage.setClient(Client(guid="mlkjmlkjqsdf", name="bill"))
+        from unittest.mock import patch
+        with patch.object(self.storage, '_query', side_effect=Exception('query failed')):
+            with self.assertRaises(Exception) as cm:
+                self.storage.getClient(Client(guid="mlkjmlkjqsdf"))
+        self.assertNotIsInstance(cm.exception, KeyError)
+
+    def test_setClientPenalty_values_longer_than_the_columns(self):
+        # !ban joe wallhackingcheater: a reason of one word is given as the keyword too
+        penalty = Penalty(type='Ban', clientId=5, adminId=0, keyword='wallhackingcheater', reason='r' * 300,
+                          data='d' * 300, timeExpire=-1)
+        stored = self.storage.getClientPenalty(Penalty(id=self.storage.setClientPenalty(penalty)))
+        self.assertEqual(('', 'r' * 255, 'd' * 255, -1),
+                         (stored.keyword, stored.reason, stored.data, stored.timeExpire))
+        # !tempban joe 9999d
+        penalty = Penalty(type='TempBan', clientId=5, adminId=0, keyword='sixteencharslong', reason='',
+                          timeExpire=1798700000 + 9999 * 86400, duration=10 ** 12)
+        stored = self.storage.getClientPenalty(Penalty(id=self.storage.setClientPenalty(penalty)))
+        self.assertEqual(('sixteencharslong', 2147483647, 2147483647),
+                         (stored.keyword, stored.timeExpire, stored.duration))
+
+    def test_names_longer_than_the_columns(self):
+        name = '\u00e9' * 40
+        client_id = self.storage.setClient(Client(guid='guid1', name=name, greeting='g' * 200))
+        stored = self.storage.getClient(Client(id=client_id))
+        self.assertEqual((name[:32], 'g' * 128), (stored.name, stored.greeting))
+        # the alias is found again (a second one would break the unique index)
+        alias_id = self.storage.setClientAlias(Alias(alias=name, clientId=client_id))
+        self.assertEqual(alias_id, self.storage.getClientAlias(Alias(alias=name, clientId=client_id)).id)
