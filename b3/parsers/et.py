@@ -37,19 +37,22 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class EtParser(AbstractParser):
 
     gameName = 'et'
+    _verifySlots = True
     privateMsg = False
     PunkBuster = None
 
     _logSync = 2
 
     _commands = {
-        'ban': 'banid %(cid)s %(reason)s',
-        'kick': 'clientkick %(cid)s %(reason)s',
+        # clientkick <slot> [<seconds the address stays banned>], 300 by default: any further word is a usage error
+        # (g_svcmds.c of ET and ET: Legacy). The game has no ban by guid: B3 kicks a banned player when he comes back.
+        'ban': 'clientkick %(cid)s',
+        'kick': 'clientkick %(cid)s 0',
         # vanilla ET 2.60b has no qsay command (it broadcast "server: qsay ..."): say exists everywhere
         'message': 'say %(message)s',
         'say': 'say %(message)s',
         'set': 'set %(name)s %(value)s',
-        'tempban': 'clientkick %(cid)s %(reason)s'
+        'tempban': 'clientkick %(cid)s'
     }
 
     _eventMap = {
@@ -75,11 +78,12 @@ class EtParser(AbstractParser):
         # 1536:34sayteamc: 17: ^1[^7DP^1]^4Timekiller: ^4ammo ^2here !!!!!
         re.compile(r'^(?P<action>[a-z]+):\s*(?P<data>(?P<cid>[0-9]+):\s*(?P<name>.+):\s+(?P<text>.*))$', re.IGNORECASE),
 
+        # Kill: <killer> <victim> <means of death> (g_combat.c player_die)
         # 1536:37Kill: 1 18 9: ^1klaus killed ^1[pura]fox.nl by MOD_MP40
         re.compile(r'^(?P<action>[a-z]+):\s*'
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
                    r'(?P<acid>[0-9]+)\s'
+                   r'(?P<cid>[0-9]+)\s'
                    r'(?P<aweap>[0-9]+):\s*'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
@@ -164,11 +168,17 @@ class EtParser(AbstractParser):
     #                                                                                                                  #
     ####################################################################################################################
 
+    def joinConnectedPlayers(self):
+        """
+        The game log only tells B3 about players when they join or change something.
+        """
+        self.discoverPlayers(self.OnClientuserinfo)
+
     def OnClientuserinfo(self, action, data, match=None):
         AbstractParser.OnClientuserinfo(self, action, data, match)
         cid = data.split(' ', 1)[0]
         client = self.clients.getByCID(cid)
-        if client and not client.guid:
+        if client and not client.guid and self.slotRows(cid).get(cid, {}).get('local') != 'bot':
             # the game log has no cl_guid (vanilla 2.60b and ET: Legacy print the Userinfo line only to the
             # console): ask the server, as the q3 parser does
             userinfo = self.queryClientUserInfoByCid(cid)
@@ -178,40 +188,21 @@ class EtParser(AbstractParser):
             client.auth()
         return None
 
-    def splitChat(self, data):
+    def chatPrefixes(self, name):
         """
-        Return (client, text) for a chat line's data, or (None, None).
         Vanilla ET: "<name>: <text>"; ET: Legacy: "^7<name>^7: ^2<text>".
         """
-        if data.startswith('^7') and '^7: ' in data:
-            name, text = data[2:].split('^7: ', 1)
+        return '^7' + name + '^7: ', name + ':'
+
+    def findSpeaker(self, line, prefixes=None):
+        client, text = AbstractParser.findSpeaker(self, line, prefixes)
+        if client and line.startswith('^7' + self.playerNames()[client.cid][1] + '^7: '):
             text = self._reChatColor.sub('', text, 1)
-        else:
-            msg = data.split(': ', 1)
-            if len(msg) != 2:
-                return None, None
-            name, text = msg
-        client = self.clients.getByExactName(name) or self.clients.getByName(self.stripColors(name))
-        if not client:
-            self.debug('No client found for chat line from %r', name)
-            return None, None
         return client, text
 
-    def OnSay(self, action, data, match=None):
-        client, text = self.splitChat(data)
-        if not client:
-            return None
-        return self.getEvent('EVT_CLIENT_SAY', text, client)
-
-    def OnSayteam(self, action, data, match=None):
-        client, text = self.splitChat(data)
-        if not client:
-            return None
-        return self.getEvent('EVT_CLIENT_TEAM_SAY', text, client, client.team)
-
     # ET: Legacy's fireteam chat and team chat without location
-    OnSaybuddy = OnSayteam
-    OnSayteamnl = OnSayteam
+    OnSaybuddy = AbstractParser.OnSayteam
+    OnSayteamnl = AbstractParser.OnSayteam
 
     def OnConnectinfo(self, action, data, match=None):
         # clients are stored with a game-prefixed guid (see below): compare against the same form
@@ -283,6 +274,10 @@ class EtParser(AbstractParser):
 
     def OnSayteamc(self, action, data, match=None):
         #1536:34sayteamc: 17: ^1[^7DP^1]^4Timekiller: ^4ammo ^2here !!!!!
+        self.verifySlot(match.group('cid'))
+        if match.group('cid') in self._slotChecks:
+            self.warning('Chat line ignored: the player on slot %s is not verified yet', match.group('cid'))
+            return None
         client = self.clients.getByCID(match.group('cid'))
         if not client:
             self.debug('no client - attempt join')
@@ -295,6 +290,10 @@ class EtParser(AbstractParser):
 
     def OnSayc(self, action, data, match=None):
         #1536:17sayc: 0: ^w[^2AS^w]^2Lead:  sorry...
+        self.verifySlot(match.group('cid'))
+        if match.group('cid') in self._slotChecks:
+            self.warning('Chat line ignored: the player on slot %s is not verified yet', match.group('cid'))
+            return None
         client = self.clients.getByCID(match.group('cid'))
         if not client:
             self.debug('no client - attempt join')

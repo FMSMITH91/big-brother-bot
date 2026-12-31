@@ -36,6 +36,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class Smg11Parser(AbstractParser):
 
     gameName = 'smg'
+    _verifySlots = True
     PunkBuster = None
 
     _empty_name_default = 'EmptyNameDefault'
@@ -50,7 +51,8 @@ class Smg11Parser(AbstractParser):
         'say': 'say %(message)s',
         'set': 'set %(name)s "%(value)s"',
         'kick': 'clientkick %(cid)s',
-        'ban': 'banClient %(cid)s',
+        # banClient only told id's authorize server: B3 kicks a banned player when he comes back
+        'ban': 'clientkick %(cid)s',
         'tempban': 'clientkick %(cid)s',
     }
 
@@ -310,29 +312,35 @@ class Smg11Parser(AbstractParser):
                     if 'team' not in bclient:
                         bclient['team'] = self.getTeam(bclient['team'])
 
-                    if 'guid' in bclient:
-                        guid = bclient['guid']
-                    else:
-                        if 'skill' in bclient:
+                    guid = bclient.get('guid')
+                    if not guid:
+                        bot = self.isBot(cid)
+                        if bot:
                             guid = 'BOT' + str(cid)
                             self.verbose('Bot connected!')
                             self.clients.newClient(cid, name=bclient['name'], ip='0.0.0.0', state=b3.STATE_ALIVE,
                                                    guid=guid, data={'guid': guid}, bot=True, money=20)
-                        else:
-                            self.warning('Cannot connect player because he has no guid and is not a bot either')
-
-                        return None
+                            return None
+                        userinfo = self.queryClientUserInfoByCid(cid)
+                        infoclient = self.parseUserInfo(userinfo) if userinfo else {}
+                        if bot is None or not infoclient:
+                            self.debug('Slot %s: the server does not say who is there yet', cid)
+                            return None
+                        bclient['ip'] = infoclient.get('ip', '')
+                        guid = infoclient.get('guid')
+                        if not guid:
+                            self.warning('The player on slot %s has no valid guid: he is a guest', cid)
                 
                     if 'ip' not in bclient:
                         userinfo = self.queryClientUserInfoByCid(cid)
                         infoclient = self.parseUserInfo(userinfo) if userinfo else {}
-                        if 'ip' in infoclient:
-                            bclient['ip'] = infoclient['ip']
+                        if infoclient:
+                            bclient['ip'] = infoclient.get('ip', '')
                         else:
                             self.warning('Failed to get client ip')
                 
                     if 'ip' in bclient:
-                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'],
+                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'], port=self.portOf(bclient['ip']),
                                                state=b3.STATE_ALIVE, guid=guid, data={'guid': guid},
                                                bot=False, money=20)
                     else:
@@ -488,16 +496,12 @@ class Smg11Parser(AbstractParser):
         Return a B3 team given the team value.
         :param team: The team value
         """
-        if team == 'red':
-            team = 1
-        if team == 'blue':
-            team = 2
-        team = int(team)
-        if team == 1:
+        team = str(team).lower()  # may be anything the player wrote in his userinfo
+        if team in ('red', '1'):
             return b3.TEAM_RED
-        elif team == 2:
+        elif team in ('blue', '2'):
             return b3.TEAM_BLUE
-        elif team == 3:
+        elif team == '3':
             return b3.TEAM_SPEC
         else:
             return b3.TEAM_UNKNOWN
@@ -520,45 +524,6 @@ class Smg11Parser(AbstractParser):
             gametype = 'br'        # Bank Robbery
 
         return gametype
-
-    def findNextMap(self, data):
-        # "nextmap" is: "vstr next4; echo test; vstr aupo3; map oasago2"
-        # the last command in the line is the one that decides what is the next map
-        # in a case like : map oasago2; echo test; vstr nextmap6; vstr nextmap3
-        # the parser will recursively look each last vstr var, and if it can't find a map,
-        # fallback to the last map command
-        self.debug('Extracting nextmap name from: %s' % data)
-        nextmapregex = re.compile(r'.*("|;)\s*('
-                                  r'(?P<vstr>vstr (?P<vstrnextmap>[a-z0-9_]+))|'
-                                  r'(?P<map>map (?P<mapnextmap>[a-z0-9_]+)))', re.IGNORECASE)
-        m = re.match(nextmapregex, data)
-        if m:
-            if m.group('map'):
-                self.debug('Found nextmap: %s' % (m.group('mapnextmap')))
-                return m.group('mapnextmap')
-            elif m.group('vstr'):
-                self.debug('Nextmap is redirecting to var: %s' % (m.group('vstrnextmap')))
-                data = self.write(m.group('vstrnextmap'))
-                result = self.findNextMap(data)  # recursively dig into the vstr vars to find the last map called
-                if result:
-                    # if a result was found in a deeper level,
-                    # then we return it to the upper level,
-                    # until we get back to the root level
-                    return result
-                else:
-                    # if none could be found, then try to find a map command in the current string
-                    nextmapregex = re.compile(r'.*("|;)\s*(?P<map>map (?P<mapnextmap>[a-z0-9_]+))"', re.IGNORECASE)
-                    m = re.match(nextmapregex, data)
-                    if m.group('map'):
-                        self.debug('Found nextmap: %s' % (m.group('mapnextmap')))
-                        return m.group('mapnextmap')
-                    else:
-                    # if none could be found, we go up a level by returning None (remember this is done recursively)
-                        self.debug('No nextmap found in this string')
-                        return None
-        else:
-            self.debug('No nextmap found in this string')
-            return None
 
     def connectClient(self, ccid):
         s = 'status'
@@ -622,7 +587,7 @@ class Smg11Parser(AbstractParser):
         cg_latentCmds       0
         cg_plOut            0
         """
-        data = self.write('dumpuser %s' % cid)
+        data = self.askServer('dumpuser %s' % cid, cid=str(cid))
         if not data:
             return None
 
@@ -630,16 +595,7 @@ class Smg11Parser(AbstractParser):
             self.debug("Dumpuser %s returned : %s" % (cid, data))
             return None
 
-        datatransformed = "%s " % cid
-        for line in data.split('\n'):
-            if line.strip() == "userinfo" or line.strip() == "--------":
-                continue
-
-            var = line[:20].strip()
-            val = line[20:].strip()
-            datatransformed += "\\%s\\%s" % (var, val)
-
-        return datatransformed
+        return self.serverUserinfo(cid, self.parseDumpuser(data), self.slotRows(str(cid)).get(str(cid)))
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -686,7 +642,10 @@ class Smg11Parser(AbstractParser):
         look for inconsistencies. If required call the client.disconnect() method to remove
         a client from self.clients.
         """
-        plist = self.getPlayerList()
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         mlist = dict()
         for cid, c in plist.items():
             client = self.getByCidOrJoinPlayer(cid)

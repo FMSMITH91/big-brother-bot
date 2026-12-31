@@ -194,7 +194,7 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
             if client.pbid:
                 result = self.PunkBuster.unBanGUID(client)
 
-                if result:                    
+                if result and admin:
                     admin.message('^3Unbanned^7: %s^7: %s' % (client.exactName, result))
 
                 if admin:
@@ -223,7 +223,10 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
         a client from self.clients.
         """
         self.debug('Synchronizing clients')
-        plist = self.getPlayerList(maxRetries=4)
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         self.verbose2('plist: %s' % plist)
         mlist = {}
 
@@ -276,7 +279,7 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
             else:
                 sp = self.clients.getByCID(cid)
 
-            if sp:
+            if sp and (self.PunkBuster or not self.slotChanged(cid, current=True)):
                 # Only set provided data, otherwise use the currently set data
                 sp.ip   = p.get('ip', sp.ip)
                 sp.pbid = p.get('pbid', sp.pbid)
@@ -284,7 +287,7 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
                     sp.guid = p.get('ip', sp.guid)
                 else:
                     sp.guid = p.get('guid', sp.guid)
-                sp.data = p
+                sp.data = dict(p, codguid=self.logGuid(sp))
                 sp.auth()
 
 ########################################################################################################################
@@ -296,51 +299,63 @@ class Cod4Parser(b3.parsers.cod2.Cod2Parser):
 def patch_b3_clients():
 
     def cod4ClientAuthMethod(self):
-        if not self.authed and self.guid and not self.authorizing:
-            self.authorizing = True
-            name = self.name
-            ip = self.ip
-            pbid = self.pbid
-            try:
-                inStorage = self.console.storage.getClient(self)
-            except KeyError as msg:
-                self.console.debug('User not found %s: %s', self.guid, msg)
-                inStorage = False
-            except Exception as e:
-                self.console.error('Auth self.console.storage.getClient(client) - %s' % self, exc_info=e)
-                self.authorizing = False
+        if self.authed or not self.guid or self.authorizing:
+            return False
+        self.authorizing = True
+        self._authFailed = False
+        name, exact_name, ip, pbid = self.name, self._exactName, self.ip, self.pbid
+        try:
+            return cod4Authorize(self)
+        except Exception as e:
+            # most likely the database: neither a new record nor an unchecked ban for a player it did not answer about.
+            # A later auth() starts again with what the game server said about him.
+            self.console.error('Could not authenticate client [%s] %s', self.cid, name, exc_info=e)
+            self.authed = False
+            self._authFailed = True
+            self._name, self._exactName, self._ip, self._pbid = name, exact_name, ip, pbid
+            return False
+        finally:
+            # a database error must not leave the client unable to authenticate for the rest of the session
+            self.authorizing = False
+
+    def cod4Authorize(self):
+        name = self.name
+        exact_name = self._exactName
+        ip = self.ip
+        pbid = self.pbid
+        try:
+            inStorage = self.console.storage.getClient(self)
+        except KeyError as msg:
+            self.console.debug('User not found %s: %s', self.guid, msg)
+            inStorage = False
+
+        #lastVisit = None
+        if inStorage:
+            self.console.bot('Client found in storage %s: welcome back %s', str(self.id), self.name)
+            self.lastVisit = self.timeEdit
+            if self.pbid == '':
+                self.pbid = pbid
+        else:
+            self.console.bot('Client not found in the storage %s: create new', str(self.guid))
+
+        self.connections = int(self.connections) + 1
+        self.name = name
+        self._exactName = exact_name  # getClient() put the stored name, which has no colours
+        self.ip = ip
+        self.save()
+        self.authed = True
+
+        self.console.debug('Client authorized: [%s] %s - %s', self.cid, self.name, self.guid)
+
+        # check for bans
+        if self.numBans > 0:
+            ban = self.lastBan
+            if ban:
+                self.reBan(ban)
                 return False
 
-            #lastVisit = None
-            if inStorage:
-                self.console.bot('Client found in storage %s: welcome back %s', str(self.id), self.name)
-                self.lastVisit = self.timeEdit
-                if self.pbid == '':
-                    self.pbid = pbid
-            else:
-                self.console.bot('Client not found in the storage %s: create new', str(self.guid))
-
-            self.connections = int(self.connections) + 1
-            self.name = name
-            self.ip = ip
-            self.save()
-            self.authed = True
-
-            self.console.debug('Client authorized: [%s] %s - %s', self.cid, self.name, self.guid)
-
-            # check for bans
-            if self.numBans > 0:
-                ban = self.lastBan
-                if ban:
-                    self.reBan(ban)
-                    self.authorizing = False
-                    return False
-
-            self.refreshLevel()
-            self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
-            self.authorizing = False
-            return self.authed
-        else:
-            return False
+        self.refreshLevel()
+        self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
+        return self.authed
 
     b3.clients.Client.auth = cod4ClientAuthMethod

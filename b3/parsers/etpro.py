@@ -54,6 +54,7 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class EtproParser(AbstractParser):
 
     gameName = 'etpro'
+    _verifySlots = True
     PunkBuster = None
     IpsOnly = False  # Setting True will use ip's only for identification.
     IpCombi = False  # Setting True will replace last part of the guid with 2 segments of the ip.
@@ -67,7 +68,7 @@ class EtproParser(AbstractParser):
         'say': 'cpmsay %(message)s',
         'set': 'set %(name)s "%(value)s"',
         'kick': 'clientkick %(cid)s',
-        'ban': 'banid %(cid)s',
+        'ban': 'clientkick %(cid)s',  # ET has no banid: B3 kicks a banned player when he comes back
         'tempban': 'clientkick %(cid)s'}
 
     _eventMap = {
@@ -303,9 +304,7 @@ class EtproParser(AbstractParser):
 
         # split port from ip field
         if 'ip' in data:
-            tip = data['ip'].split(':', 1)
-            data['ip'] = tip[0]
-            data['port'] = tip[1]
+            data['ip'], _, data['port'] = data['ip'].partition(':')
 
         t = 0
         if 'team' in data:
@@ -330,6 +329,12 @@ class EtproParser(AbstractParser):
     #   EVENT HANDLERS                                                                                                 #
     #                                                                                                                  #
     ####################################################################################################################
+
+    def joinConnectedPlayers(self):
+        """
+        The game log only tells B3 about players when they join or change something.
+        """
+        self.discoverPlayers(self.OnClientuserinfo)
 
     def OnClientconnect(self, action, data, match=None):
         self._clientConnectID = data
@@ -377,7 +382,7 @@ class EtproParser(AbstractParser):
                     guid = nguid
 
                 self.clients.newClient(bclient['cid'], name=bclient['name'], ip=bclient['ip'],
-                                       state=b3.STATE_ALIVE, guid=guid, data={'guid': guid})
+                                       port=bclient.get('port'), state=b3.STATE_ALIVE, guid=guid, data={'guid': guid})
 
         return None
 
@@ -474,12 +479,7 @@ class EtproParser(AbstractParser):
             return None
 
         if command == 'privmsg':
-            try:
-                text = match.group('text')
-            except:
-                self.verbose('No message entered in privmsg!')
-                return None
-            self.OnPrivMsg(match.group('origin'), match.group('target'), text)
+            self.OnPrivMsg(data.split(': ', 1)[-1])
         # an example on how to catch other etpro events:
         elif command == 'event':
             self.verbose('event: %s' % (match.group('text')))
@@ -488,21 +488,26 @@ class EtproParser(AbstractParser):
 
         return None
 
-    def OnPrivMsg(self, origin, target, text):
-        client = self.clients.getByExactName(origin)
-        tclient = self.clients.getClientLikeName(target)
+    def OnPrivMsg(self, line):
+        """
+        :param line: "<sender's name> to <what the sender typed for the target>: <text>"
+        """
+        client, rest = self.findSpeaker(line, lambda name: (name + ' to ',))
         if not client:
-            #self.verbose('No Client Found')
+            return None
+        target, _, text = rest.partition(': ')
+        if not text:
+            self.verbose('No message entered in privmsg!')
             return None
 
+        tclient = self.clients.getClientLikeName(target)
         if not tclient:
             client.message('Please be more specific providing the target, can\'t find it with given input!')
             return None
 
-        if text and ord(text[:1]) == 21:
+        if ord(text[:1]) == 21:
             text = text[1:]
 
-        #client.name = match.group('name')
         self.verbose(
             'text: %s, client: %s - %s, tclient: %s - %s' % (text, client.name, client.id, tclient.name, tclient.id))
         self.queueEvent(self.getEvent('EVT_CLIENT_PRIVATE_SAY', text, client, tclient))
@@ -518,17 +523,12 @@ class EtproParser(AbstractParser):
         Return a B3 team given the team value.
         :param team: The team value
         """
-        if team == 'red':
-            team = 1
-        if team == 'blue':
-            team = 2
-
-        team = int(team)
-        if team == 1:
+        team = str(team).lower()  # may be anything the player wrote in his userinfo
+        if team in ('red', '1'):
             return b3.TEAM_RED
-        elif team == 2:
+        elif team in ('blue', '2'):
             return b3.TEAM_BLUE
-        elif team == 3:
+        elif team == '3':
             return b3.TEAM_SPEC
         else:
             return b3.TEAM_UNKNOWN
@@ -605,7 +605,10 @@ class EtproParser(AbstractParser):
         look for inconsistencies. If required call the client.disconnect() method to remove
         a client from self.clients.
         """
-        plist = self.getPlayerList()
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         mlist = {}
         for cid, c in plist.items():
             client = self.clients.getByCID(cid)
@@ -614,7 +617,7 @@ class EtproParser(AbstractParser):
                     if client.guid == c['guid']:
                         # player matches
                         self.debug('in-sync %s == %s (cid: %s - slotid: %s)', client.guid, c['guid'], client.cid,
-                                   c['cid'])
+                                   cid)
                         mlist[str(cid)] = client
                     else:
                         self.debug('no-sync %s <> %s (disconnecting %s from slot %s)', client.guid, c['guid'],
@@ -623,7 +626,7 @@ class EtproParser(AbstractParser):
                 elif client.ip and 'ip' in c:
                     if client.ip == c['ip']:
                         # player matches
-                        self.debug('in-sync %s == %s (cid: %s == slotid: %s)', client.ip, c['ip'], client.cid, c['cid'])
+                        self.debug('in-sync %s == %s (cid: %s == slotid: %s)', client.ip, c['ip'], client.cid, cid)
                         mlist[str(cid)] = client
                     else:
                         self.debug('no-sync %s <> %s (disconnecting %s from slot %s)', client.ip, c['ip'], client.name,

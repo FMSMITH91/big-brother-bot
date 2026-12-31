@@ -86,6 +86,8 @@ from b3.parsers.q3a.abstractParser import AbstractParser
 class Q3Parser(AbstractParser):
 
     gameName = 'q3a'
+    _verifySlots = True
+    _namedByServer = None  # the slot whose client was made from rcon before the log named him
     PunkBuster = None
 
     _empty_name_default = 'EmptyNameDefault'
@@ -168,13 +170,13 @@ class Q3Parser(AbstractParser):
         re.compile(r'^(?P<action>[a-z]+):\s*(?P<data>(?P<cid>[0-9]+)\s(?P<text>.*))$', re.IGNORECASE),
 
         # 81:16 say: grosbedo: !help
-        re.compile(r'^(?P<action>say):\s(?P<data>(?P<name>.+): (?P<text>.*?))(?P<eplusnb>\d+)?$', re.IGNORECASE),
+        re.compile(r'^(?P<action>say):\s(?P<data>(?P<name>.+): (?P<text>.*))$', re.IGNORECASE),
 
         # 81:16 tell: grosbedo to courgette: !help
-        re.compile(r'^(?P<action>tell):\s(?P<data>(?P<name>.+) to (?P<aname>.+): (?P<text>.*?))(?P<eplusnb>\d+)?$', re.IGNORECASE),
+        re.compile(r'^(?P<action>tell):\s(?P<data>(?P<name>.+) to (?P<aname>.+): (?P<text>.*))$', re.IGNORECASE),
 
         # 19:33 sayteam: UnnamedPlayer: ahahaha
-        re.compile(r'^(?P<action>sayteam):\s(?P<data>(?P<name>.+): (?P<text>.*?))(?P<eplusnb>\d+)?$', re.IGNORECASE),
+        re.compile(r'^(?P<action>sayteam):\s(?P<data>(?P<name>.+): (?P<text>.*))$', re.IGNORECASE),
 
         # 46:37 Item: 4 team_CTF_redflag
         # 54:52 Item: 2 weapon_plasmagun
@@ -202,7 +204,7 @@ class Q3Parser(AbstractParser):
                             r'(?P<ping>[0-9]+|CNCT|ZMBI)\s+'
                             r'(?P<name>.*?)\s+'
                             r'(?P<last>[0-9]+)\s+'
-                            r'(?:(?P<ip>[0-9.]+)(?::(?P<port>[0-9-]+))?|bot|loopback)\s+'
+                            r'(?:(?P<ip>[0-9.]+)(?::(?P<port>[0-9-]+))?|(?P<local>bot|loopback))\s+'
                             r'(?P<qport>[0-9]+)\s+'
                             r'(?P<rate>[0-9]+)$', re.IGNORECASE)
 
@@ -284,6 +286,10 @@ class Q3Parser(AbstractParser):
         # add the world client
         self.clients.newClient('1022', guid='WORLD', name='World', hide=True, pbid='WORLD')
 
+        # force g_logsync
+        self.debug('Forcing server cvar g_logsync to %s' % self._logSync)
+        self.setCvar('g_logsync', self._logSync)
+
         # get map from the status rcon command
         mapname = self.getMap()
         if mapname:
@@ -326,11 +332,7 @@ class Q3Parser(AbstractParser):
 
         # initialize connected clients
         self.info('Discover connected clients')
-        plist = self.getPlayerList()
-        for cid, c in plist.items():
-            userinfostring = self.queryClientUserInfoByCid(cid)
-            if userinfostring:
-                self.OnClientuserinfochanged(None, userinfostring)
+        self.discoverPlayers(self.OnClientuserinfochanged)
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -403,8 +405,10 @@ class Q3Parser(AbstractParser):
         self.debug('OnClientConnect: %s, %s' % (cid, client))
         if not client:
             # query the server for the userinfo so we can create the client right away
+            self._slotNames.pop(cid, None)  # the name in the log before was somebody else's
             self.OnClientuserinfochanged(action, self.queryClientUserInfoByCid(cid), match)
             client = self.clients.getByCID(cid)
+            self._namedByServer = cid if client else None
         return self.getEvent('EVT_CLIENT_JOIN', client=client)
 
     def OnClientuserinfochanged(self, action, data, match=None):
@@ -418,7 +422,15 @@ class Q3Parser(AbstractParser):
         self.verbose('Parsed user info: %s' % bclient)
         if bclient:
             cid = bclient['cid']
-            
+
+            if action and cid == self._namedByServer:
+                # the client was made at the ClientConnect line, and now the log has the name too
+                self._namedByServer = None
+                client = self.clients.getByCID(cid)
+                if client and not self.fitsLog(cid, client.exactName):
+                    self.info('Slot %s: the server spoke of a later player: disconnecting %s', cid, client.name)
+                    client.disconnect()
+
             if cid in self._connectingSlots:
                 self.debug('Client on slot %s is already being connected' % cid)
                 return
@@ -440,7 +452,7 @@ class Q3Parser(AbstractParser):
                     if 'guid' in bclient:
                         guid = bclient['guid']
                     else:
-                        if 'skill' in bclient:
+                        if 'skill' in bclient and self.isBot(cid):
                             guid = 'BOT' + str(cid)
                             self.verbose('BOT connected!')
                             self.clients.newClient(cid, name=bclient['name'], ip='0.0.0.0', state=b3.STATE_ALIVE,
@@ -456,11 +468,16 @@ class Q3Parser(AbstractParser):
                         infoclient = self.parseUserInfo(userinfo) if userinfo else {}
                         if 'ip' in infoclient:
                             bclient['ip'] = infoclient['ip']
+                            # Quake 3 does not log the guid: without it the player would stay unauthenticated
+                            guid = guid or infoclient.get('guid')
+                        elif infoclient:
+                            bclient['ip'] = ''  # not an IPv4 address: B3 has no place for others
+                            guid = guid or infoclient.get('guid')
                         else:
                             self.warning('Failed to get client ip')
 
                     if 'ip' in bclient:
-                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'], state=b3.STATE_ALIVE,
+                        self.clients.newClient(cid, name=bclient['name'], ip=bclient['ip'], port=self.portOf(bclient['ip']), state=b3.STATE_ALIVE,
                                                guid=guid, data={'guid': guid}, team=bclient['team'], bot=False, money=20)
                     else:
                         self.warning('Failed to get connect client')
@@ -543,34 +560,39 @@ class Q3Parser(AbstractParser):
 
         return self.getEvent('EVT_GAME_ROUND_START', data=self.game)
 
+    def chatText(self, text):
+        """
+        Excessive Plus appends a number to every chat line: other mods do not, and there it is what the player typed.
+        """
+        if 'excessiveplus' in str(self.game.modName).lower():
+            return re.sub(r'[0-9]+$', '', text)
+        return text
+
+    def findSpeaker(self, line, prefixes=None):
+        client, text = AbstractParser.findSpeaker(self, line, prefixes)
+        return client, self.chatText(text) if client else None
+
     def OnSayteam(self, action, data, match=None):
         # Teaminfo does not exist in the sayteam logline, so we can't
         # know in which team the user is in. So we set him in a -1 void team.
-        client = self.clients.getByExactName(match.group('name'))
-
-        if not client:
-            self.verbose('No client found')
+        client, text = self.findSpeaker(data)
+        if not client or not text:
             return None
-
-        data = match.group('text')
-        client.name = match.group('name')
-        return self.getEvent('EVT_CLIENT_TEAM_SAY', data, client, -1)
+        return self.getEvent('EVT_CLIENT_TEAM_SAY', text, client, -1)
 
     def OnTell(self, action, data, match=None):
         # 5:27 tell: woekele to XLR8or: test
-        client = self.clients.getByExactName(match.group('name'))
-        tclient = self.clients.getByExactName(match.group('aname'))
-
+        # both names are compared with the connected players: see findSpeaker
+        client, rest = AbstractParser.findSpeaker(self, data, lambda name: (name + ' to ',))
         if not client:
-            self.verbose('No client found')
             return None
-
-        data = match.group('text')
-        if data and ord(data[:1]) == 21:
-            data = data[1:]
-
-        client.name = match.group('name')
-        return self.getEvent('EVT_CLIENT_PRIVATE_SAY', data, client, tclient)
+        target, text = AbstractParser.findSpeaker(self, rest)
+        if not target:
+            return None
+        text = self.chatText(text.lstrip(' '))
+        if text and ord(text[:1]) == 21:
+            text = text[1:]
+        return self.getEvent('EVT_CLIENT_PRIVATE_SAY', text, client, target)
 
     def OnAction(self, cid, actiontype, data, match=None):
         #Need example
@@ -738,44 +760,6 @@ class Q3Parser(AbstractParser):
         else:
             return 'no nextmap set or it is in an unrecognized format !'
 
-    def findNextMap(self, data):
-        # "nextmap" is: "vstr next4; echo test; vstr aupo3; map oasago2"
-        # the last command in the line is the one that decides what is the next map
-        # in a case like : map oasago2; echo test; vstr nextmap6; vstr nextmap3
-        # the parser will recursively look each last vstr var, and if it can't find a map,
-        # fallback to the last map command
-        self.debug('extracting nextmap name from: %s' % data)
-        nextmapregex = re.compile(r'.*("|;)\s*('
-                                  r'(?P<vstr>vstr (?P<vstrnextmap>[a-z0-9_]+))|'
-                                  r'(?P<map>map (?P<mapnextmap>[a-z0-9_]+)))', re.IGNORECASE)
-        m = re.match(nextmapregex, data)
-        if m:
-            if m.group('map'):
-                self.debug('found nextmap: %s' % (m.group('mapnextmap')))
-                return m.group('mapnextmap')
-            elif m.group('vstr'):
-                self.debug('nextmap is redirecting to var: %s' % (m.group('vstrnextmap')))
-                data = self.write(m.group('vstrnextmap'))
-                result = self.findNextMap(data) # recursively dig into the vstr vars to find the last map called
-                if result:
-                    # if a result was found in a deeper level, then we return it to the upper level,
-                    # until we get back to the root level
-                    return result
-                else:
-                    # if none could be found, then try to find a map command in the current string
-                    nextmapregex = re.compile(r'.*("|;)\s*(?P<map>map (?P<mapnextmap>[a-z0-9_]+))"', re.IGNORECASE)
-                    m = re.match(nextmapregex, data)
-                    if m.group('map'):
-                        self.debug('found nextmap: %s' % (m.group('mapnextmap')))
-                        return m.group('mapnextmap')
-                    else:
-                        # if none could be found, we go up a level by returning None (remember this is done recursively)
-                        self.debug('no nextmap found in this string!')
-                        return None
-        else:
-            self.debug('no nextmap found in this string!')
-            return None
-
     def rotateMap(self):
         """
         Load the next map/level
@@ -796,6 +780,7 @@ class Q3Parser(AbstractParser):
             return self.kick(client, reason, admin, silent)
         elif isinstance(client, str) and re.match('^[0-9]+$', client):
             self.write(self.getCommand('ban', cid=client, reason=reason))
+            self.write(self.getCommand('kick', cid=client, reason=reason))
             return
         elif not client.id:
             # no client id, database must be down, do tempban
@@ -817,6 +802,8 @@ class Q3Parser(AbstractParser):
             # ban by cid
             self.debug('EFFECTIVE BAN : %s', self.getCommand('ban', cid=client.cid, reason=reason))
             self.write(self.getCommand('ban', cid=client.cid, reason=reason))
+            # ioquake3's banaddr does not disconnect the player, and Quake 3 1.32 does not have it
+            self.write(self.getCommand('kick', cid=client.cid, reason=reason))
 
         if not silent and fullreason != '':
             self.say(fullreason)
@@ -834,24 +821,24 @@ class Q3Parser(AbstractParser):
         """
         data = self.write(self.getCommand('banlist', cid=-1))
         if not data:
-            self.debug('ERROR: unban cannot be done, no ban list returned')
+            self.debug('The server returned no ban list')
+        found = [int(m.group('cid')) for m in (self._reBanList.match(line.strip()) for line in (data or '').split('\n'))
+                 if m and m.group('ip') == client.ip]
+        # deleting a ban renumbers those after it: start with the last one
+        for number in sorted(found, reverse=True):
+            command = self.getCommand('unbanByIp', cid=number, reason=reason)
+            self.write(command)
+            self.debug('EFFECTIVE UNBAN : %s', command)
+
+        if admin:
+            variables = self.getMessageVariables(client=client, reason=reason, admin=admin)
+            fullreason = self.getMessage('unbanned_by', variables)
         else:
-            for line in data.split('\n'):
-                m = re.match(self._reBanList, line.strip())
-                if m:
-                    if m.group('ip') == client.ip:
-                        self.write(self.getCommand('unbanByIp', cid=m.group('cid'), reason=reason))
-                        self.debug('EFFECTIVE UNBAN : %s',self.getCommand('unbanByIp', cid=m.group('cid')))
+            variables = self.getMessageVariables(client=client, reason=reason)
+            fullreason = self.getMessage('unbanned', variables)
 
-                if admin:
-                    variables = self.getMessageVariables(client=client, reason=reason, admin=admin)
-                    fullreason = self.getMessage('unbanned_by', variables)
-                else:
-                    variables = self.getMessageVariables(client=client, reason=reason)
-                    fullreason = self.getMessage('unbanned', variables)
-
-                if not silent and fullreason != '':
-                    self.say(fullreason)
+        if not silent and fullreason != '':
+            self.say(fullreason)
 
     def getPlayerPings(self, filter_client_ids=None):
         """
@@ -864,7 +851,7 @@ class Q3Parser(AbstractParser):
 
         players = {}
         for line in data.split('\n'):
-            m = re.match(self._regPlayer, line.strip())
+            m = re.match(self.statusRegex(data), line.strip())
             if m:
                 if not m.group('ping').isdigit():
                     # CNCT (connecting) or ZMBI (left): no ping yet
@@ -881,7 +868,10 @@ class Q3Parser(AbstractParser):
         look for inconsistencies. If required call the client.disconnect() method to remove
         a client from self.clients.
         """
-        plist = self.getPlayerList()
+        plist = self.getPlayerListForSync()
+        if plist is None:
+            self.warning('Skipping clients synchronization: could not retrieve the player list from the server')
+            return None
         mlist = dict()
         for cid, c in plist.items():
             client = self.getByCidOrJoinPlayer(cid)
