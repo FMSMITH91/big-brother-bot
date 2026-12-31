@@ -59,15 +59,15 @@ class Smg11TestCase(unittest.TestCase):
 class Test_parseUserInfo(Smg11TestCase):
 
     def test_userinfo_without_leading_backslash(self):
-        data = self.console.parseUserInfo('2 n\\Ghost\\t\\0\\model\\wq_male2/red\\cl_guid\\0123456789ABCDEF')
+        data = self.console.parseUserInfo('2 n\\Ghost\\t\\0\\model\\wq_male2/red\\cl_guid\\0123456789ABCDEF0123456789ABCDEF')
         self.assertEqual('Ghost', data['name'])
         self.assertEqual('wq_male2/red', data['model'])
-        self.assertEqual('0123456789ABCDEF', data['guid'])
+        self.assertEqual('0123456789ABCDEF0123456789ABCDEF', data['guid'])
         self.assertNotIn('Ghost', data)
 
     def test_new_client_is_created(self):
         self.console.OnClientuserinfochanged('clientuserinfochanged',
-                                             '2 n\\Ghost\\t\\0\\ip\\11.22.33.44\\cl_guid\\0123456789ABCDEF')
+                                             '2 n\\Ghost\\t\\0\\ip\\11.22.33.44\\cl_guid\\0123456789ABCDEF0123456789ABCDEF')
         client = self.console.clients.getByCID('2')
         self.assertIsNotNone(client)
         self.assertEqual('Ghost', client.name)
@@ -77,7 +77,7 @@ class Test_connecting_slots(Smg11TestCase):
 
     def test_slot_released_when_dumpuser_fails(self):
         self.console.queryClientUserInfoByCid = Mock(return_value=None)
-        self.console.OnClientuserinfochanged('clientuserinfochanged', '3 \\n\\Joe\\t\\1\\cl_guid\\0123456789ABCDEF')
+        self.console.OnClientuserinfochanged('clientuserinfochanged', '3 \\n\\Joe\\t\\1\\cl_guid\\0123456789ABCDEF0123456789ABCDEF')
         self.assertNotIn('3', self.console._connectingSlots)
 
     def test_slots_are_per_instance(self):

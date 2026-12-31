@@ -230,10 +230,10 @@ class AbstractParser(b3.parser.Parser):
             elif action == 'clientconnect':
                 self.slotConnected(data.split(' ', 1)[0], match.groupdict().get('cl_guid'))
             elif action == 'clientdisconnect':
+                self.forgetSlotRow(data)
                 self._slotChecks.pop(data, None)
                 self._slotNames.pop(data, None)
                 self._slotRetries.pop(data, None)
-                self._slotsConnected.discard(data)
             elif action in ('clientuserinfo', 'clientuserinfochanged'):
                 self.rememberName(data)
                 if not self.slotVerified(data):
@@ -261,6 +261,9 @@ class AbstractParser(b3.parser.Parser):
     # own log lines overrides this.)
     _userinfoIgnored = frozenset(('guid', 'pbid'))
 
+    # the guid the engines (and PunkBuster) give a player: a MD5 sum
+    _reUserinfoGuid = re.compile(r'[0-9A-F]{32}\Z', re.IGNORECASE)
+
     def splitUserInfo(self, info):
         """
         Split '<cid> \\key\\value\\key\\value...' into a dict (with 'cid'), without the keys only B3 may set.
@@ -268,8 +271,25 @@ class AbstractParser(b3.parser.Parser):
         cid, info = info.split(' ', 1)
         if info[:1] != '\\':
             info = '\\' + info
-        options = re.findall(r'\\([^\\]+)\\([^\\]+)', info)
-        data = {k: v for k, v in options if k not in self._userinfoIgnored}
+        data, seen = {}, set()
+        for k, v in re.findall(r'\\([^\\]+)\\([^\\]+)', info):
+            # SECURITY: the engine writes its own keys (ip) first: what the player adds under the same name is void
+            if k.lower() not in seen:
+                seen.add(k.lower())
+                data[k] = v
+        if 'ip' in data and 'name' in seen:
+            # this is what the player sent, not a ClientUserinfoChanged line of the game: these keys are the game's
+            for k in ('n', 't', 'id', 'guid'):
+                data.pop(k, None)
+        if data.get('ip', '')[:1].isdigit():
+            data.pop('skill', None)  # only bots have a skill, and no address
+        for k in self._userinfoIgnored:
+            data.pop(k, None)
+        for k in ('cl_guid', 'guid', 'id'):
+            # SECURITY: no other text (an IP address, for the players known by that) may pass for a guid
+            if k in data and not self._reUserinfoGuid.match(data[k]):
+                self.verbose('Slot %s: %s %r is not a guid: ignored', cid, k, data[k])
+                del data[k]
         data['cid'] = cid  # the slot number: OnClientuserinfo looks the client up with it
         return data
 
@@ -328,21 +348,28 @@ class AbstractParser(b3.parser.Parser):
     # Parsers which use this set _verifySlots.
     _verifySlots = False
     _slotRetryDelay = 5   # seconds between two rcon verifications of a slot
-    _slotRowsMaxAge = 3   # seconds a rcon status answer may serve the players of one map change
+    _slotRowsMaxAge = 15  # seconds a rcon status answer may be used for the slots nobody joined or left since
     _rconSilence = 10     # seconds without identity queries after one the server did not answer
     _rconBudget = 5       # seconds the identity queries may block the log reading ...
     _rconBudgetPeriod = 20  # ... in this many seconds
     _rconSpent = (0, 0)   # (start of the period, seconds spent in it)
     _rconSilentUntil = 0
     _slotRowsCache = (0, {})
-    _nextIdentify = 0     # when an unknown speaker may be looked up again
+    _identifyInterval = 3  # seconds between two runs of identifyPlayers()
+    _identifying = False  # whether it runs: it may use the whole budget, the log lines only half of it
+    _nextIdentify = 0
+    _nextGhostCheck = 0
+    _nextStatus = 0       # when a log line may ask for status again
+    _slotRowsAt = 0       # number of the log event (see _slotEvents) before which the cached rows were requested
+    _slotEvent = 0        # number of the last ClientConnect or ClientDisconnect line
+    _statusComplete = True  # whether the last status answer was
+    _cutAnswers = 0
     _namesPending = False  # the players who were there before B3 are not known by name yet
 
     @property
     def _slotChecks(self):
         """
-        {cid: {'line': last userinfo log line or None, 'since': time of the ClientConnect line,
-        'next': time of the next rcon query}}
+        {cid: {'line': last userinfo log line or None, 'next': time of the next rcon query}}
         """
         try:
             return self.__slot_checks
@@ -374,22 +401,63 @@ class AbstractParser(b3.parser.Parser):
             return self.__slot_retries
 
     @property
-    def _slotsConnected(self):
+    def _slotEvents(self):
         """
-        The slots with a ClientConnect line since the rcon status rows were forgotten.
+        {cid: number of the last ClientConnect or ClientDisconnect line of the slot}
         """
         try:
-            return self.__slots_connected
+            return self.__slot_events
         except AttributeError:
-            self.__slots_connected = set()
-            return self.__slots_connected
+            self.__slot_events = {}
+            return self.__slot_events
+
+    @property
+    def _slotServed(self):
+        """
+        {cid: time identifyPlayers() last asked the server about the slot}: the one which waits longest is next.
+        """
+        try:
+            return self.__slot_served
+        except AttributeError:
+            self.__slot_served = {}
+            return self.__slot_served
+
+    @property
+    def _slotFailures(self):
+        """
+        {cid: (time, number of the last event of the slot)} of the dumpuser queries without a userinfo.
+        """
+        try:
+            return self.__slot_failures
+        except AttributeError:
+            self.__slot_failures = {}
+            return self.__slot_failures
+
+    @property
+    def _ghosts(self):
+        """
+        {cid: number of status answers without the slot} for the slots whose player may have left unseen.
+        """
+        try:
+            return self.__ghosts
+        except AttributeError:
+            self.__ghosts = {}
+            return self.__ghosts
 
     def forgetSlotRows(self):
         """
         Another game starts: the rows in the cache may show the players of the one before.
         """
         self._slotRowsCache = (0, {})
-        self._slotsConnected.clear()
+        self._ghosts.clear()
+
+    def forgetSlotRow(self, cid):
+        """
+        Somebody joined or left the slot: what the server said about it before is about somebody else.
+        """
+        self._slotEvent += 1
+        self._slotEvents[cid] = self._slotEvent
+        self._ghosts.pop(cid, None)
 
     def rememberName(self, line):
         """
@@ -397,6 +465,7 @@ class AbstractParser(b3.parser.Parser):
         """
         if ' ' in line:
             bclient = self.parseUserInfo(line)
+            self._ghosts.pop(bclient['cid'], None)
             if bclient.get('name'):
                 self._slotNames[bclient['cid']] = (bclient['name'], line)
 
@@ -404,7 +473,8 @@ class AbstractParser(b3.parser.Parser):
         """
         Note the names in rcon status, for the players the game log did not name yet.
         """
-        self._namesPending = rows is None
+        self._cutAnswers = self._cutAnswers + 1 if rows is not None and not self._statusComplete else 0
+        self._namesPending = rows is None or 0 < self._cutAnswers < 3  # always "cut": a row B3 cannot read
         for cid, row in (rows or {}).items():
             self._slotNames.setdefault(cid, (re.sub(r'\^7$', '', row['name']), None))
 
@@ -421,27 +491,42 @@ class AbstractParser(b3.parser.Parser):
         """
         now = time.time()
         start, spent = self._rconSpent
+        budget = self._rconBudget if self._identifying else self._rconBudget / 2
         return now >= self._rconSilentUntil and \
-            (not limited or spent < self._rconBudget or now - start > self._rconBudgetPeriod)
+            (not limited or spent < budget or now - start > self._rconBudgetPeriod)
 
-    def askServer(self, command, limited=True):
+    def askServer(self, command, limited=True, cid=None):
         """
         Send an identity query (status, dumpuser) and return the answer, '' without one.
         They run while the game log is read. After an unanswered one none is sent for some time, and together they
         may only take _rconBudget seconds per period: what they were for stays unverified and is tried again.
         :param limited: False when no log is read yet (B3 is starting)
+        :param cid: the slot a dumpuser is for. After one without a userinfo the log lines do not repeat it for some
+        time: a player's own lines must not use up what the others need
         """
         if not self.mayAskServer(limited):
             return ''
         now = time.time()
+        event = self._slotEvents.get(cid, 0)
+        failed, failed_event = self._slotFailures.get(cid, (0, 0))
+        if limited and not self._identifying and failed_event == event and now - failed < self._slotRetryDelay:
+            return ''
+        if command == 'status' and hasattr(self.output, 'forgetStatus'):
+            self.output.forgetStatus()  # only an answer to a question asked now can tell who is there
         start, spent = self._rconSpent
         if now - start > self._rconBudgetPeriod:
             start, spent = now, 0
         data = self.write(command)
         self._rconSpent = (start, spent + time.time() - now)
-        if not data:
+        if not data or re.match(r'(?:bad rconpassword|no rconpassword)', data.strip(), re.IGNORECASE):
             self._rconSilentUntil = time.time() + self._rconSilence
-        return data or ''
+            data = ''
+        if cid is not None:
+            if data.lstrip().startswith('userinfo'):
+                self._slotFailures.pop(cid, None)
+            else:
+                self._slotFailures[cid] = (now, event)
+        return data
 
     @staticmethod
     def nameKey(text):
@@ -496,9 +581,7 @@ class AbstractParser(b3.parser.Parser):
         A ClientConnect line was logged for this slot.
         :param guid: the player's guid, for the games which log it there
         """
-        if cid in self._slotsConnected:
-            self.forgetSlotRows()  # connected twice without leaving
-        self._slotsConnected.add(cid)
+        self.forgetSlotRow(cid)
         client = self.clients.getByCID(cid)
         if not client or client.hide:
             self._slotChecks.pop(cid, None)
@@ -506,7 +589,7 @@ class AbstractParser(b3.parser.Parser):
             self._slotChecks.pop(cid, None)
             self.keepOrDropClient(client, guid)
         else:
-            self._slotChecks[cid] = {'line': None, 'since': time.time(), 'next': 0}
+            self._slotChecks[cid] = {'line': None, 'next': 0}
 
     def keepOrDropClient(self, client, guid, ip=None):
         """
@@ -518,16 +601,25 @@ class AbstractParser(b3.parser.Parser):
         self.info('Slot %s now has another player: disconnecting %s', client.cid, client.name)
         client.disconnect()
 
-    def slotRows(self, cid=None, since=None):
+    def slotRows(self, cid=None):
         """
-        Return the rcon status rows, asking the server again when they are old, or do not have the given slot and are
-        older than the given time.
+        Return the rcon status rows to look a slot up in: requested after the last line about somebody joining or
+        leaving it, or {}. When the ones in the cache are older the server is asked, for one log line not more than
+        about a quarter of the time: identifyPlayers() then asks once for all the slots which are left.
         """
+        now = time.time()
         asked, rows = self._slotRowsCache
-        if time.time() - asked > self._slotRowsMaxAge or \
-                (cid is not None and cid not in rows and (since is None or asked <= since)):
-            rows = self.getStatusRows() or {}
-            self._slotRowsCache = (time.time(), rows)
+        if now - asked <= self._slotRowsMaxAge and self._slotRowsAt >= self._slotEvents.get(cid, 0):
+            return rows
+        if not self._identifying and now < self._nextStatus:
+            return {}
+        event = self._slotEvent
+        rows = self.getStatusRows()
+        spent = time.time() - now
+        self._nextStatus = now + 5 * spent if spent > 0.1 else 0
+        if rows is None:
+            return {}
+        self._slotRowsCache, self._slotRowsAt = (time.time(), rows), event
         return rows
 
     def slotVerified(self, line=None, cid=None):
@@ -558,7 +650,7 @@ class AbstractParser(b3.parser.Parser):
             return False
         check['next'] = time.time() + self._slotRetryDelay
 
-        row = self.slotRows(cid, check['since']).get(cid) or {}
+        row = self.slotRows(cid).get(cid) or {}
         ip, port = row.get('ip'), row.get('port')
         if row.get('local') == 'bot':
             # a bot has no guid to ask for: a player who was on the slot is gone
@@ -583,13 +675,13 @@ class AbstractParser(b3.parser.Parser):
             client.port = port or bclient.get('port') or self.portOf(address)
         return True
 
-    def verifyPendingSlots(self):
+    def verifySlot(self, cid):
         """
-        Try again to verify the slots the server gave no answer for, and use the userinfo kept for them.
+        Try again to verify a slot the server gave no answer for, and use the userinfo kept for it.
         """
-        for cid, check in list(self._slotChecks.items()):
-            if cid in self._slotChecks and self.slotVerified(cid=cid) and check['line']:
-                self.OnClientuserinfochanged('clientuserinfochanged', check['line'])
+        check = self._slotChecks.get(cid)
+        if check and self.slotVerified(cid=cid) and check['line']:
+            self.OnClientuserinfochanged('clientuserinfochanged', check['line'])
 
     def discoverPlayers(self, handler):
         """
@@ -599,6 +691,8 @@ class AbstractParser(b3.parser.Parser):
         """
         rows = self.getStatusRows(limited=False)
         self.rememberStatusNames(rows)
+        if rows:
+            self._slotRowsCache, self._slotRowsAt = (time.time(), rows), self._slotEvent
         for cid, row in (rows or {}).items():
             if self.clients.getByCID(cid):
                 continue
@@ -609,14 +703,26 @@ class AbstractParser(b3.parser.Parser):
             if row.get('ip') and not self.clients.getByCID(cid):
                 self.clients.newClient(cid, name=re.sub(r'\^7$', '', row['name']), ip=row['ip'], state=b3.STATE_ALIVE)
 
-    def dropGhosts(self, cids):
+    def dropGhosts(self):
         """
-        Forget the players whose slot is empty on the server (it restarted without logging their leaving).
+        Forget the players whose slot is empty on the server (it restarted without logging their leaving). A lost part
+        of one answer must not make a player disappear: two complete ones, both requested after the last line of his
+        slot, have to say so. What was said before stays with nobody.
         """
-        rows = self.slotRows()
-        for cid in cids:
-            if rows and cid not in rows:
+        data = self.askServer('status')
+        rows = self.parseStatusRows(data)
+        if rows is None or not self.isStatusComplete(data):
+            return
+        present = set(rows) | set(re.findall(r'^\s*([0-9]+)\s', data, re.MULTILINE))
+        for cid, missed in list(self._ghosts.items()):
+            if cid in present:
+                del self._ghosts[cid]
+            elif not missed:
+                self._ghosts[cid] = 1
+            else:
+                del self._ghosts[cid]
                 self._slotNames.pop(cid, None)
+                self._slotChecks.pop(cid, None)
                 client = self.clients.getByCID(cid)
                 if client:
                     self.info('Slot %s is empty on the server: disconnecting %s', cid, client.name)
@@ -678,18 +784,19 @@ class AbstractParser(b3.parser.Parser):
         nobody: a copied name must never run commands with the other player's level.
         """
         prefixes = prefixes or self.chatPrefixes
-        if self._verifySlots:
-            if self._namesPending:
-                self.rememberStatusNames(self.getStatusRows())
-                if self._namesPending:
-                    self.warning('Chat line ignored: the server did not say yet who is connected: %r', line)
-                    return None, None
-            self.verifyPendingSlots()
+        if self._namesPending:
+            self.rememberStatusNames(self.getStatusRows())
+            self.warning('Chat line ignored: the server had not said yet who is connected: %r', line)
+            return None, None
         found, cids = self.speakers(line, prefixes)
-        if self._verifySlots and len(cids) > 1:
-            self.dropGhosts(cids)
-            found, cids = self.speakers(line, prefixes)
+        for cid in cids:
+            self._ghosts.pop(cid, None)
+        if len(cids) == 1 and cids[0] in self._slotChecks:
+            self.verifySlot(cids[0])
+            found = self.chatCandidates(line, prefixes)
         if len(cids) > 1:
+            if self._verifySlots:
+                self._ghosts.update((cid, 0) for cid in cids)
             self.warning('Chat line ignored: it fits the names of several players (slots %s): %r',
                          ', '.join(sorted(cids)), line)
         elif not found:
@@ -703,31 +810,70 @@ class AbstractParser(b3.parser.Parser):
             self.warning('Chat line ignored: the player on slot %s is not identified yet: %r', cids[0], line)
         return None, None
 
+    def isWaiting(self, cid):
+        """
+        Whether B3 still has to find out who is on the slot: until then his bans are not checked.
+        """
+        if cid in self._slotChecks:
+            return True
+        client = self.clients.getByCID(cid)
+        if not client:
+            return cid in self._slotNames and cid not in getattr(self, '_counter', ())
+        return not (client.guid or client.bot or client.hide or self.PunkBuster)
+
     def identifyPlayers(self):
         """
         Try again to verify the pending slots, and to identify the players the server gave no userinfo for when they
-        joined: they have no client, so their bans were not checked. Runs with the log lines, at most every
-        _slotRetryDelay seconds, and ever less often for a player who stays unknown.
+        joined. Runs with the log lines. The slot which waits longest since its last turn is first, so that nobody
+        keeps the others waiting by joining or renaming himself all the time; a player who stays unknown is asked for
+        ever less often.
         """
         now = time.time()
         if now < self._nextIdentify:
             return
-        self._nextIdentify = now + self._slotRetryDelay
-        self.verifyPendingSlots()
-        for cid, (_, line) in list(self._slotNames.items()):
-            if self.clients.getByCID(cid) or cid in getattr(self, '_counter', ()):
-                self._slotRetries.pop(cid, None)
-                continue
-            after, delay = self._slotRetries.get(cid, (0, self._slotRetryDelay))
-            if now < after:
-                continue
-            if not self.mayAskServer():
-                break
-            self._slotRetries[cid] = (now + delay, min(delay * 2, 300))
-            if line:
-                self.OnClientuserinfochanged('clientuserinfochanged', line)
-            elif hasattr(self, 'getByCidOrJoinPlayer'):
-                self.getByCidOrJoinPlayer(cid)
+        self._nextIdentify = now + self._identifyInterval
+        self._identifying = True
+        try:
+            waiting = [cid for cid in set(self._slotNames) | set(self._slotChecks) if self.isWaiting(cid)]
+            for cid in sorted(waiting, key=lambda c: self._slotServed.get(c, 0)):
+                after, delay = self._slotRetries.get(cid, (0, self._slotRetryDelay))
+                if now < after:
+                    continue
+                if not self.mayAskServer():
+                    break
+                self._slotServed[cid] = now
+                self._slotRetries[cid] = (now + delay, min(delay * 2, 300))
+                self.identifySlot(cid)
+                if not self.isWaiting(cid):
+                    self._slotRetries.pop(cid, None)
+            if self._ghosts and now >= self._nextGhostCheck and self.mayAskServer():
+                self._nextGhostCheck = now + 2 * self._slotRetryDelay
+                self.dropGhosts()
+        finally:
+            self._identifying = False
+
+    def identifySlot(self, cid):
+        """
+        Ask the server who is on the slot.
+        """
+        if cid in self._slotChecks:
+            self._slotChecks[cid]['next'] = 0
+            self.verifySlot(cid)
+            return
+        client = self.clients.getByCID(cid)
+        line = self._slotNames[cid][1]
+        if client:
+            if self.slotRows(cid).get(cid, {}).get('local') == 'bot':
+                return
+            userinfo = self.queryClientUserInfoByCid(cid)
+            bclient = self.parseUserInfo(userinfo) if userinfo else {}
+            if bclient.get('guid'):
+                self.updateClientFromUserinfo(client, bclient)
+                client.auth()
+        elif line:
+            self.OnClientuserinfochanged('clientuserinfochanged', line)
+        elif hasattr(self, 'getByCidOrJoinPlayer'):
+            self.getByCidOrJoinPlayer(cid)
 
     def OnSay(self, action, data, match=None):
         client, text = self.findSpeaker(data)
@@ -1252,9 +1398,26 @@ class AbstractParser(b3.parser.Parser):
         data = self.askServer('status', limited)
         if not data:
             return None
+        self._statusComplete = self.isStatusComplete(data)
         return self.parseStatusRows(data)
 
+    _reStatusHeader = re.compile(r'^\s*num\s+score\s', re.MULTILINE)
+
+    def isStatusComplete(self, data):
+        """
+        Whether a rcon status answer has its header and its last line is not cut.
+        """
+        lines = [line for line in data.split('\n') if line.strip()]
+        if not self._reStatusHeader.search(data):
+            return False
+        return bool(re.match(r'[\s-]+$', lines[-1]) or lines[-1].split()[0] in self.parseStatusRows(data))
+
     def parseStatusRows(self, data):
+        """
+        Return {slot: row}, or None when this is not a rcon status answer.
+        """
+        if not self._reStatusHeader.search(data):
+            return None
         regex = self.getStatusRegex(data)
         pattern = regex.pattern.replace('(?P<ping>[0-9]+)', '(?P<ping>[0-9]+|CNCT|ZMBI)')
         for address in self._statusAddress:
@@ -1268,6 +1431,22 @@ class AbstractParser(b3.parser.Parser):
             if m:
                 rows.setdefault(m.group('slot'), m.groupdict())
         return rows
+
+    def parseDumpuser(self, data):
+        """
+        Return a dumpuser answer as a dict. SECURITY: the first value of a key counts, see splitUserInfo.
+        """
+        info, seen = {}, set()
+        for line in data.split('\n'):
+            line = line.strip()
+            if not line or line == "userinfo" or line == "--------":
+                continue
+            # the key is padded to 20 columns in Quake 3 and to 24 (+2) in ET: Legacy: split on the first blanks
+            var, _, val = line.partition(' ')
+            if var.lower() not in seen:
+                seen.add(var.lower())
+                info[var] = val.strip()
+        return info
 
     def queryClientUserInfoByCid(self, cid):
         r"""
@@ -1288,10 +1467,8 @@ class AbstractParser(b3.parser.Parser):
         cid = str(cid)
         rows = self.slotRows(cid)
         row = rows.get(cid)
-        if not row:
+        if not row or row.get('local') == 'bot':
             self.debug('dumpuser: slot %s is not in status', cid)
-            return None
-        if row.get('local') == 'bot':
             return None
         # a slot which is being verified: B3's client may be a former player
         client = self.clients.getByCID(cid) if cid not in self._slotChecks else None
@@ -1305,21 +1482,14 @@ class AbstractParser(b3.parser.Parser):
             self.debug('dumpuser: slot %s has no unique sendable name (%r): asking by slot', cid, name)
             target = cid
 
-        data = self.askServer('dumpuser %s' % target)
+        data = self.askServer('dumpuser %s' % target, cid=cid)
         if not data:
             return None
         if data.split('\n')[0].strip() != "userinfo":
             self.debug("dumpuser %s returned : %s" % (target, data))
             return None
 
-        info = {}
-        for line in data.split('\n'):
-            line = line.strip()
-            if not line or line == "userinfo" or line == "--------":
-                continue
-            # the key is padded to 20 columns in Quake 3 and to 24 (+2) in ET: Legacy: split on the first blanks
-            var, _, val = line.partition(' ')
-            info[var] = val.strip()
+        info = self.parseDumpuser(data)
 
         # deny by default: the reply must be this slot's player
         if self.cleanName(info.get('name', '')).lower() != name.lower():
@@ -1447,7 +1617,7 @@ class AbstractParser(b3.parser.Parser):
         if players:
             return players
         data = self.write('status')
-        if not data or not re.search(r'^\s*num\s+score\s', data, re.MULTILINE):
+        if not data or not self._reStatusHeader.search(data):
             return None  # no answer, or not a player list (i.e. "Bad rconpassword")
         # a line which starts like a player's but is not understood is not "nobody"
         unknown = [line for line in data.split('\n') if re.match(r'\s*[0-9]+\s+-?[0-9]+\s+\S', line)

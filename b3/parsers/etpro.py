@@ -304,9 +304,7 @@ class EtproParser(AbstractParser):
 
         # split port from ip field
         if 'ip' in data:
-            tip = data['ip'].split(':', 1)
-            data['ip'] = tip[0]
-            data['port'] = tip[1]
+            data['ip'], _, data['port'] = data['ip'].partition(':')
 
         t = 0
         if 'team' in data:
@@ -525,17 +523,12 @@ class EtproParser(AbstractParser):
         Return a B3 team given the team value.
         :param team: The team value
         """
-        if team == 'red':
-            team = 1
-        if team == 'blue':
-            team = 2
-
-        team = int(team)
-        if team == 1:
+        team = str(team).lower()  # may be anything the player wrote in his userinfo
+        if team in ('red', '1'):
             return b3.TEAM_RED
-        elif team == 2:
+        elif team in ('blue', '2'):
             return b3.TEAM_BLUE
-        elif team == 3:
+        elif team == '3':
             return b3.TEAM_SPEC
         else:
             return b3.TEAM_UNKNOWN

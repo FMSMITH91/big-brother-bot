@@ -67,12 +67,12 @@ class Test_connecting_slots(Oa081TestCase):
         # GIVEN dumpuser does not return the userinfo (player left, rcon timeout, ...)
         self.console.queryClientUserInfoByCid = Mock(return_value=None)
         # WHEN a userinfo without ip is received
-        self.console.OnClientuserinfochanged('clientuserinfochanged', '3 n\\Joe\\t\\1\\cl_guid\\0123456789ABCDEF')
+        self.console.OnClientuserinfochanged('clientuserinfochanged', '3 n\\Joe\\t\\1\\cl_guid\\0123456789ABCDEF0123456789ABCDEF')
         # THEN the slot is not left locked
         self.assertNotIn('3', self.console._connectingSlots)
         # and the next userinfo for that slot is processed
         self.console.queryClientUserInfoByCid = Mock(return_value='3 \\ip\\11.22.33.44')
-        self.console.OnClientuserinfochanged('clientuserinfochanged', '3 n\\Joe\\t\\1\\cl_guid\\0123456789ABCDEF')
+        self.console.OnClientuserinfochanged('clientuserinfochanged', '3 n\\Joe\\t\\1\\cl_guid\\0123456789ABCDEF0123456789ABCDEF')
         self.assertIsNotNone(self.console.clients.getByCID('3'))
 
     def test_no_endless_retry_when_dumpuser_has_no_guid(self):
@@ -95,7 +95,7 @@ class Test_OnKill(Oa081TestCase):
     def setUp(self):
         Oa081TestCase.setUp(self)
         self.console.queryClientUserInfoByCid = Mock(return_value=None)
-        self.joe = self.console.clients.newClient('3', name='Joe', guid='0123456789ABCDEF', ip='11.22.33.44')
+        self.joe = self.console.clients.newClient('3', name='Joe', guid='0123456789ABCDEF0123456789ABCDEF', ip='11.22.33.44')
 
     def test_falling_is_a_suicide(self):
         self.assertIn(self.console.getEventID('EVT_CLIENT_SUICIDE'), self.queued_events('1:00 Kill: 1022 3 19: <world> killed Joe by MOD_FALLING'))

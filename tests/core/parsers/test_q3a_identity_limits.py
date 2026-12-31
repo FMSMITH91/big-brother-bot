@@ -71,7 +71,7 @@ class Test_rcon_time(ClockTestCase):
             self.assertEqual([('0', 'hello')], self.said(parser, '2:00 say: P0: hello'), name)
             self.assertLess(self.now - start, 3, name)
 
-    def test_players_after_a_map_restart_need_one_query(self):
+    def test_players_after_a_map_restart_need_two_queries(self):
         for name in ('q3', 'et', 'etpro'):
             self.server = Server()
             if name == 'etpro':
@@ -83,7 +83,10 @@ class Test_rcon_time(ClockTestCase):
             else:
                 parser = self.started(name, 16)
             self.map_restart(parser)
-            self.assertEqual(['status'], self.server.sent, name)
+            self.now += 3
+            parser.parseLine('0:03 Item: 0 weapon_rocketlauncher')
+            # the first line asks, and then one status answers for everybody who came after that
+            self.assertEqual(['status', 'status'], self.server.sent, name)
             self.assertEqual({}, parser._slotChecks, name)
 
     def test_silent_server_costs_one_wait_for_everybody(self):
@@ -112,7 +115,7 @@ class Test_rcon_time(ClockTestCase):
         parser = self.started('q3', 16)
         for i, p in enumerate(self.server.players.values()):
             p['ip'] = '192.0.2.%d:%d' % (i + 1, 30000 + i)
-        self.assertLess(self.map_restart(parser), parser._rconBudget + QUERY + 0.1)
+        self.assertLess(self.map_restart(parser), parser._rconBudget)
         # the others follow with the next log lines, whoever writes them
         for _ in range(40):
             self.now += 5

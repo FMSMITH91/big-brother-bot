@@ -676,7 +676,7 @@ class Oa081Parser(AbstractParser):
         cl_guid             201AB4BBC40B4EC7445B49CE82D209EC
         teamoverlay         0
         """
-        data = self.askServer('dumpuser %s' % cid)
+        data = self.askServer('dumpuser %s' % cid, cid=str(cid))
         if not data:
             return None
 
@@ -684,16 +684,7 @@ class Oa081Parser(AbstractParser):
             self.debug("dumpuser %s returned : %s" % (cid, data))
             return None
 
-        datatransformed = "%s " % cid
-        for line in data.split('\n'):
-            if line.strip() == "userinfo" or line.strip() == "--------":
-                continue
-
-            var = line[:20].strip()
-            val = line[20:].strip()
-            datatransformed += "\\%s\\%s" % (var, val)
-
-        return datatransformed
+        return "%s " % cid + ''.join("\\%s\\%s" % (k, v) for k, v in self.parseDumpuser(data).items())
 
     ####################################################################################################################
     #                                                                                                                  #

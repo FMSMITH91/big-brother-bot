@@ -125,8 +125,12 @@ class Test_slot_identity(Q3FamilyTestCase):
             self.server.players = {}
             self.server.add('3', 'Boss', BOSS, '192.0.2.1:27960')
             self.connect(parser, name, '3')
-            parser._slotRowsCache = (0, {})
-            self.assertEqual([('3', '!help')], self.said(parser, '0:10 say: Boss: !help'), name)
+            self.assertEqual([], self.said(parser, '0:10 say: Boss: !help'), name)  # it was ambiguous when he said it
+            for _ in range(2):  # two status answers without slot 0
+                self.assertIsNotNone(parser.clients.getByCID('0'), name)
+                parser._nextIdentify = parser._nextGhostCheck = 0
+                parser.parseLine('0:20 Item: 3 x')
+            self.assertEqual([('3', '!help')], self.said(parser, '0:30 say: Boss: !help'), name)
             self.assertIsNone(parser.clients.getByCID('0'), name)
 
 

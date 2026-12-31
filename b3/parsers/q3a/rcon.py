@@ -52,6 +52,9 @@ class Rcon(object):
     status_cache = False
     status_cache_expired = None
     status_cache_data = ''
+    status_cache_command = None  # the command the cached data answers
+    status_cache_requested = 0   # when it was sent
+    status_cache_not_before = 0  # data requested before this moment is not used
 
     # commands which change nothing on the server and always have an answer
     _reQuery = re.compile(r'^(?:status|dumpuser .*|PB_SV_PList)$', re.IGNORECASE)
@@ -272,25 +275,36 @@ class Rcon(object):
         """
         # intercept status request for caching construct
         if (cmd == 'status' or cmd == 'PB_SV_PList') and self.status_cache:
-            if time.time() < self.status_cache_expired:
+            if time.time() < self.status_cache_expired and self.status_cache_command == cmd and \
+                    self.status_cache_requested >= self.status_cache_not_before:
                 self.console.verbose2('Using Status: Cached %s' % cmd)
                 return self.status_cache_data
             else:
                 with self.lock:
+                    requested = time.monotonic()
                     data = self.sendRcon(cmd, maxRetries=maxRetries, socketTimeout=socketTimeout)
                     if data:
+                        self.status_cache_command = None  # nobody may read half of the change
                         self.status_cache_data = data
+                        self.status_cache_requested = requested
+                        self.status_cache_command = cmd
                         self.status_cache_expired = time.time() + self.status_cache_expire_time
                         self.console.verbose2('Using Status: Fresh %s' % cmd)
                     else:
                         # if no data returned set the cached status to empty, but don't update the expired timer so next attempt will try 
                         # to read a new value
                         self.status_cache_data = ''
-                return self.status_cache_data
+                return data or ''
         
         with self.lock:
             data = self.sendRcon(cmd, maxRetries=maxRetries, socketTimeout=socketTimeout)
         return data if data else ''
+
+    def forgetStatus(self):
+        """
+        Let the next status query ask the server, whatever is in the cache.
+        """
+        self.status_cache_not_before = time.monotonic()
 
     def flush(self):
         pass

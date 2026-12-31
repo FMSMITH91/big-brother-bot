@@ -490,16 +490,12 @@ class Smg11Parser(AbstractParser):
         Return a B3 team given the team value.
         :param team: The team value
         """
-        if team == 'red':
-            team = 1
-        if team == 'blue':
-            team = 2
-        team = int(team)
-        if team == 1:
+        team = str(team).lower()  # may be anything the player wrote in his userinfo
+        if team in ('red', '1'):
             return b3.TEAM_RED
-        elif team == 2:
+        elif team in ('blue', '2'):
             return b3.TEAM_BLUE
-        elif team == 3:
+        elif team == '3':
             return b3.TEAM_SPEC
         else:
             return b3.TEAM_UNKNOWN
@@ -585,7 +581,7 @@ class Smg11Parser(AbstractParser):
         cg_latentCmds       0
         cg_plOut            0
         """
-        data = self.askServer('dumpuser %s' % cid)
+        data = self.askServer('dumpuser %s' % cid, cid=str(cid))
         if not data:
             return None
 
@@ -593,16 +589,7 @@ class Smg11Parser(AbstractParser):
             self.debug("Dumpuser %s returned : %s" % (cid, data))
             return None
 
-        datatransformed = "%s " % cid
-        for line in data.split('\n'):
-            if line.strip() == "userinfo" or line.strip() == "--------":
-                continue
-
-            var = line[:20].strip()
-            val = line[20:].strip()
-            datatransformed += "\\%s\\%s" % (var, val)
-
-        return datatransformed
+        return "%s " % cid + ''.join("\\%s\\%s" % (k, v) for k, v in self.parseDumpuser(data).items())
 
     ####################################################################################################################
     #                                                                                                                  #

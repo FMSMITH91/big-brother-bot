@@ -274,7 +274,7 @@ class EtParser(AbstractParser):
 
     def OnSayteamc(self, action, data, match=None):
         #1536:34sayteamc: 17: ^1[^7DP^1]^4Timekiller: ^4ammo ^2here !!!!!
-        self.verifyPendingSlots()
+        self.verifySlot(match.group('cid'))
         if match.group('cid') in self._slotChecks:
             self.warning('Chat line ignored: the player on slot %s is not verified yet', match.group('cid'))
             return None
@@ -290,7 +290,7 @@ class EtParser(AbstractParser):
 
     def OnSayc(self, action, data, match=None):
         #1536:17sayc: 0: ^w[^2AS^w]^2Lead:  sorry...
-        self.verifyPendingSlots()
+        self.verifySlot(match.group('cid'))
         if match.group('cid') in self._slotChecks:
             self.warning('Chat line ignored: the player on slot %s is not verified yet', match.group('cid'))
             return None

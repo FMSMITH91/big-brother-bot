@@ -565,7 +565,7 @@ class Wop15Parser(AbstractParser):
         """
         if not -1 < int(cid) < 64:
             return None
-        data = self.askServer('dumpuser %s' % cid)
+        data = self.askServer('dumpuser %s' % cid, cid=str(cid))
         if not data:
             return None
         
@@ -574,22 +574,13 @@ class Wop15Parser(AbstractParser):
             self.debug('Client %s probably disconnected but its character is still hanging in game...' % cid)
             return None
 
-        datatransformed = "%s " % cid
-        for line in data.split('\n'):
-            if line.strip() == "userinfo" or line.strip() == "--------":
-                continue
-
-            var = line[:20].strip()
-            val = line[20:].strip()
-            datatransformed += "\\%s\\%s" % (var, val)
-
-        return datatransformed
+        return "%s " % cid + ''.join("\\%s\\%s" % (k, v) for k, v in self.parseDumpuser(data).items())
 
     def getByCidOrJoinPlayer(self, cid):
         if int(cid) > 63:
             self.debug("A client cid cannot be over 63 ! received : %s" % cid)
             return None
-        self.verifyPendingSlots()
+        self.verifySlot(cid)
         if cid in self._slotChecks:
             self.debug('The player on slot %s is not verified yet', cid)
             return None

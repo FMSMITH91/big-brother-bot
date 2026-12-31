@@ -206,6 +206,7 @@ class Test_dumpuser(Q3TestCase):
         for name in ('Joe;quit', 'Joe"x', 'a\\b', 'x//y', 'x/*y'):
             status = STATUS_Q3.replace('Courgette^7', (name + '^7').ljust(11))
             self.use(status=status, players=(dict(self.COURGETTE, name=name),))
+            self.console._slotFailures.clear()
             self.console.queryClientUserInfoByCid('0')
             self.assertEqual(['dumpuser 0'], [c for c in self.sent if c.startswith('dumpuser')], name)
 
