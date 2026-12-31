@@ -53,6 +53,9 @@ class Rcon(object):
     status_cache_expired = None
     status_cache_data = ''
 
+    # commands which change nothing on the server and always have an answer
+    _reQuery = re.compile(r'^(?:status|dumpuser .*|PB_SV_PList)$', re.IGNORECASE)
+
     def __init__(self, console, host, password):
         """
         Object contructor.
@@ -200,14 +203,17 @@ class Rcon(object):
                 self.console.warning('RCON: %s', str(errors))
             elif len(writeables) > 0:
                 try:
+                    self.drainSocket()
                     writeables[0].send(self.rconsendstring % (self.to_bytes(self.password), self.to_bytes(data)))
                 except Exception as msg:
                     self.console.warning('RCON: error sending: %r', msg)
                 else:
                     try:
-                        data = self.readSocket(self.socket, socketTimeout=socketTimeout)
-                        self.console.verbose2('RCON: received %r' % data)
-                        return data
+                        reply = self.readSocket(self.socket, socketTimeout=socketTimeout)
+                        self.console.verbose2('RCON: received %r' % reply)
+                        # a lost packet looks like an empty answer: only plain queries may be sent a second time
+                        if reply or not self._reQuery.match(data):
+                            return reply
                     except Exception as msg:
                         self.console.warning('RCON: error reading: %r', msg)
 
@@ -288,6 +294,15 @@ class Rcon(object):
 
     def flush(self):
         pass
+
+    def drainSocket(self):
+        """
+        Throw away what came in late for a former command: it would be read as the answer to the next one.
+        """
+        for _ in range(100):
+            if not select.select([self.socket], [], [], 0)[0]:
+                return
+            self.socket.recv(4096)
 
     def readNonBlocking(self, sock):
         """

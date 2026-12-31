@@ -22,6 +22,9 @@
 #                                                                     #
 # ################################################################### #
 
+import socket
+import threading
+import time
 import unittest
 
 from textwrap import dedent
@@ -58,3 +61,71 @@ class Test_status_cache(unittest.TestCase):
         self.rcon.write('status')
         self.assertEqual('map: ut4_casa\n', self.rcon.write('status'))
         self.assertEqual(1, self.rcon.sendRcon.call_count)
+
+
+class Server(threading.Thread):
+    """
+    A Quake 3 server's rcon port: answers "print\\n<text>" (SV_FlushRedirect), also when the text is empty.
+    """
+    def __init__(self, answers):
+        threading.Thread.__init__(self, daemon=True)
+        self.answers = answers  # one per received command: text, or None for a lost packet
+        self.received = []
+        self.sock = socket.socket(type=socket.SOCK_DGRAM)
+        self.sock.bind(('127.0.0.1', 0))
+        self.peer = None
+
+    def run(self):
+        while True:
+            try:
+                data, self.peer = self.sock.recvfrom(4096)
+            except OSError:
+                return
+            self.received.append(data.split(b'" ', 1)[1].strip().decode())
+            answer = self.answers.pop(0) if self.answers else None
+            if answer is not None:
+                self.send(answer)
+
+    def send(self, text):
+        self.sock.sendto(Rcon.rconreplystring + text, self.peer)
+
+
+class Test_answers(unittest.TestCase):
+
+    def start(self, *answers):
+        console = Mock()
+        console.config.has_option.return_value = False
+        console.encoding = 'latin-1'
+        self.server = Server(list(answers))
+        self.server.start()
+        with patch('b3.parsers.q3a.rcon._thread.start_new_thread'):
+            rcon = Rcon(console, self.server.sock.getsockname(), 'password')
+        rcon.socket_timeout = 0.15
+        self.addCleanup(rcon.socket.close)
+        self.addCleanup(self.server.sock.close)
+        return rcon
+
+    def test_a_lost_answer_to_a_query_is_asked_again(self):
+        for query in ('status', 'dumpuser "Joe"', 'dumpuser 3', 'PB_SV_PList'):
+            self.assertEqual('map: x\n', self.start(None, b'map: x\n').write(query))
+            self.assertEqual([query] * 2, self.server.received)
+
+    def test_a_command_is_sent_once(self):
+        for command in ('say hello', 'clientkick 3', 'map q3dm1', 'set a "status"'):
+            for answer in (None, b''):
+                self.assertEqual('', self.start(answer, b'x').write(command))
+                self.assertEqual([command], self.server.received)
+
+    def test_a_dead_server_does_not_block_for_long(self):
+        rcon = self.start()
+        started = time.time()
+        self.assertEqual('', rcon.write('status', maxRetries=4))
+        self.assertLess(time.time() - started, 2)
+        self.assertEqual(4, len(self.server.received))
+
+    def test_a_late_answer_is_not_the_answer_to_the_next_command(self):
+        rcon = self.start(None, b'map: x\n')
+        self.assertEqual('', rcon.write('say hello'))
+        self.server.send(b'late\n')
+        time.sleep(0.05)
+        self.assertEqual('map: x\n', rcon.write('status'))
