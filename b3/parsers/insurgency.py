@@ -39,6 +39,7 @@ from b3.functions import time2minutes
 from b3.functions import getStuffSoundingLike
 from b3.functions import format_message
 from b3.parser import Parser
+from b3.parsers.source.logline import has_extra_identity
 from b3.parsers.source.rcon import Rcon
 from b3.parsers.source.rcon import cvar_command
 from b3.parsers.source.rcon import quote_rcon_arg
@@ -266,8 +267,8 @@ class InsurgencyParser(Parser):
         print("ignored")
         pass
 
-    @ger.gameEvent(r'^"(?P<a_name>.+)<(?P<a_cid>\d+)><(?P<a_guid>.+)><(?P<a_team>.*)>" killed "(?P<v_name>.+)<(?P<v_cid>\d+)><(?P<v_guid>.+)><(?P<v_team>.*)>" with "(?P<weapon>\S*)"(?P<properties>.*)$',
-                   r'^"(?P<a_name>.+)<(?P<a_cid>\d+)><(?P<a_guid>.+)><(?P<a_team>.*)>" \[-?\d+ -?\d+ -?\d+\] killed "(?P<v_name>.+)<(?P<v_cid>\d+)><(?P<v_guid>.+)><(?P<v_team>.*)>" \[-?\d+ -?\d+ -?\d+\] with "(?P<weapon>\S*)"(?P<properties>.*)$')
+    @ger.gameEvent(r'^"(?P<a_name>.+?)<(?P<a_cid>\d+)><(?P<a_guid>[^<>"]+)><(?P<a_team>[^<>"]*)>" killed "(?P<v_name>.+?)<(?P<v_cid>\d+)><(?P<v_guid>[^<>"]+)><(?P<v_team>[^<>"]*)>" with "(?P<weapon>\S*)"(?P<properties>.*)$',
+                   r'^"(?P<a_name>.+?)<(?P<a_cid>\d+)><(?P<a_guid>[^<>"]+)><(?P<a_team>[^<>"]*)>" \[-?\d+ -?\d+ -?\d+\] killed "(?P<v_name>.+?)<(?P<v_cid>\d+)><(?P<v_guid>[^<>"]+)><(?P<v_team>[^<>"]*)>" \[-?\d+ -?\d+ -?\d+\] with "(?P<weapon>\S*)"(?P<properties>.*)$')
     def on_kill(self, a_name, a_cid, a_guid, a_team, v_name, v_cid, v_guid, v_team, weapon, properties):
         # L 08/26/2012 - 03:46:44: "Pheonix<22><BOT><TERRORIST>" killed "Ringo<17><BOT><CT>" with "glock" (headshot)
         # L 08/26/2012 - 03:46:46: "Shark<19><BOT><CT>" killed "Pheonix<22><BOT><TERRORIST>" with "hkp2000"
@@ -295,7 +296,7 @@ class InsurgencyParser(Parser):
 
         return self.getEvent(eventkey, client=attacker, target=victim, data=tuple(data))
 
-    @ger.gameEvent(r'^"(?P<a_name>.+)<(?P<a_cid>\d+)><(?P<a_guid>.+)><(?P<a_team>.*)>" assisted killing "(?P<v_name>.+)<(?P<v_cid>\d+)><(?P<v_guid>.+)><(?P<v_team>.*)>"(?P<properties>.*)$')
+    @ger.gameEvent(r'^"(?P<a_name>.+?)<(?P<a_cid>\d+)><(?P<a_guid>[^<>"]+)><(?P<a_team>[^<>"]*)>" assisted killing "(?P<v_name>.+?)<(?P<v_cid>\d+)><(?P<v_guid>[^<>"]+)><(?P<v_team>[^<>"]*)>"(?P<properties>.*)$')
     def on_assisted_killing(self, a_name, a_cid, a_guid, a_team, v_name, v_cid, v_guid, v_team, properties):
         # L 08/26/2012 - 03:46:44: "Greg<3946><BOT><CT>" assisted killing "Dennis<3948><BOT><TERRORIST>"
         attacker = self.getClientOrCreate(a_cid, a_guid, a_name, a_team)
@@ -303,7 +304,7 @@ class InsurgencyParser(Parser):
         #props = parseProperties(properties)
         return self.getEvent("EVT_CLIENT_ACTION", client=attacker, target=victim, data="assisted killing")
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*)>"(?: \[-?\d+ -?\d+ -?\d+\])? committed suicide with "(?P<weapon>\S*)"$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>"(?: \[-?\d+ -?\d+ -?\d+\])? committed suicide with "(?P<weapon>\S*)"$')
     def on_suicide(self, name, cid, guid, team, weapon):
         # L 08/26/2012 - 03:38:04: "Pheonix<22><BOT><TERRORIST>" committed suicide with "world"
         client = self.getClientOrCreate(cid, guid, name, team)
@@ -339,12 +340,12 @@ class InsurgencyParser(Parser):
         self.game.mapName = new_map
         self.game.startMap()
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>\S*)><(?P<team>\S*)>" STEAM USERID validated$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]*)><(?P<team>[^<>"]*)>" STEAM USERID validated$')
     def on_userid_validated(self, name, cid, guid, team):
         # L 08/26/2012 - 03:22:36: "courgette<2><STEAM_1:0:1111111><>" STEAM USERID validated
         self.getClientOrCreate(cid, guid, name, team)
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*)>" connected, address "(?P<ip>.+)"$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" connected, address "(?P<ip>.+)"$')
     def on_client_connected(self, name, cid, guid, team, ip):
         # L 08/26/2012 - 03:22:36: "courgette<2><STEAM_1:0:1111111><>" connected, address "11.222.111.222:27005"
         # L 08/26/2012 - 03:22:36: "Moe<3><BOT><>" connected, address "none"
@@ -353,7 +354,7 @@ class InsurgencyParser(Parser):
             client.ip = ip
             client.save()
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*)>" disconnected \(reason "(?P<reason>.*)"\)$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" disconnected \(reason "(?P<reason>.*)"\)$')
     def on_client_disconnected(self, name, cid, guid, team, reason):
         # L 08/26/2012 - 04:45:04: "Kyle<63><BOT><CT>" disconnected (reason "Kicked by Console")
         # L 02/13/2015 - 18:08:14: "JACKASS NINJA<479><STEAM_1:0:87123453><#Team_Security>" disconnected (reason "to make room for a clan member")
@@ -367,7 +368,7 @@ class InsurgencyParser(Parser):
         if event:
             return event
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*)>" entered the game$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" entered the game$')
     def on_client_entered(self, name, cid, guid, team):
         # L 08/26/2012 - 05:29:48: "Rip<93><BOT><>" entered the game
         # L 08/26/2012 - 05:38:36: "GrUmPY<105><STEAM_1:0:22222222><>" entered the game
@@ -375,14 +376,14 @@ class InsurgencyParser(Parser):
         client = self.getClientOrCreate(cid, guid, name, team)
         return self.getEvent("EVT_CLIENT_JOIN", client=client)
 
-    @ger.gameEvent(r'^"(?P<old_name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*)>" changed name to "(?P<new_name>.+)"$')
+    @ger.gameEvent(r'^"(?P<old_name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" changed name to "(?P<new_name>.+)"$')
     def on_client_changed_name(self, old_name, cid, guid, team, new_name):
         # L 02/07/2015 - 19:36:25: "Jono<252><BOT><#Team_Insurgent>" changed name to "(1)Jono"
         client = self.getClientOrCreate(cid, guid, old_name, team)
         client.name = new_name  # Client.name setter will fire EVT_CLIENT_NAME_CHANGE is needed
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<old_team>\S+)>" joined team "(?P<new_team>\S+)"$',
-                   r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)>" switched from team <(?P<old_team>\S+)> to <(?P<new_team>\S+)>$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<old_team>[^<>"]*)>" joined team "(?P<new_team>\S+)"$',
+                   r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)>" switched from team <(?P<old_team>\S+)> to <(?P<new_team>\S+)>$')
     def on_client_join_team(self, name, cid, guid, old_team, new_team):
         #L 08/26/2012 - 03:22:36: "Pheonix<11><BOT><Unassigned>" joined team "TERRORIST"
         #L 08/26/2012 - 03:22:36: "Wolf<12><BOT><Unassigned>" joined team "CT"
@@ -418,7 +419,7 @@ class InsurgencyParser(Parser):
         elif gamerule_state == 'GR_STATE_STARTGAME':
             self.game.startRound()
             self.sync()
-            clients = self.getPlayerList()
+            clients = self.getPlayerList() or {}
             for cid in clients:
                 client = self.clients.getByCID(cid)
                 return self.getEvent("EVT_CLIENT_JOIN", client=client)
@@ -435,7 +436,7 @@ class InsurgencyParser(Parser):
         else:
             self.warning("unexpected GameRule state : '%s' : please report this on the B3 forums" % gamerule_state)
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*)>" triggered "(?P<event_name>\S+)"(?P<properties>.*)$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" triggered "(?P<event_name>\S+)"(?P<properties>.*)$')
     def on_player_action(self, name, cid, guid, team, event_name, properties):
         client = self.getClientOrCreate(cid, guid, name, team)
         props = parseProperties(properties)
@@ -487,7 +488,7 @@ class InsurgencyParser(Parser):
         # L 08/26/2012 - 03:48:09: Team "TERRORIST" scored "5" with "5" players
         pass  # TODO should we do anything with that info ?
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*?)>" say "(?P<text>.*)"$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" say "(?P<text>.*)"$')
     def on_client_say(self, name, cid, guid, team, text):
         # L 08/26/2012 - 05:09:55: "courgette<2><STEAM_1:0:1487018><CT>" say "!iamgod"
         # L 09/16/2012 - 04:55:17: "Spoon<2><STEAM_1:0:11111111><>" say "!h"
@@ -497,20 +498,20 @@ class InsurgencyParser(Parser):
             client = self.getClientOrCreate(cid, guid, name, team)
             return self.getEvent("EVT_CLIENT_SAY", client=client, data=text)
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*?)>" say_team "(?P<text>.*)"$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" say_team "(?P<text>.*)"$')
     def on_client_teamsay(self, name, cid, guid, team, text):
         # L 08/26/2012 - 05:04:44: "courgette<2><STEAM_1:0:1487018><CT>" say_team "team say"
         client = self.getClientOrCreate(cid, guid, name, team)
         return self.getEvent("EVT_CLIENT_TEAM_SAY", client=client, data=text)
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>\S+)>" purchased "(?P<item>\S+)"$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" purchased "(?P<item>\S+)"$')
     def on_player_purchased(self, name, cid, guid, team, item):
         client = self.getClientOrCreate(cid, guid, name, team)
         # L 08/26/2012 - 03:22:37: "Calvin<3942><BOT><CT>" purchased "p90"
         # L 08/26/2012 - 03:22:37: "courgette<2><STEAM_1:0:1487018><CT>" purchased "hegrenade"
         return self.getEvent("EVT_CLIENT_ACTION", client=client, data='purchased "%s"' % item)
 
-    @ger.gameEvent(r'^"(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>\S+)>" threw (?P<item>.+?)( \[-?\d+ -?\d+ -?\d+\])?$')
+    @ger.gameEvent(r'^"(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" threw (?P<item>.+?)( \[-?\d+ -?\d+ -?\d+\])?$')
     def on_player_threw(self, name, cid, guid, team, item):
         client = self.getClientOrCreate(cid, guid, name, team)
         # L 08/26/2012 - 03:22:37: "courgette<2><STEAM_1:0:1111111><CT>" threw molotov [59 386 -225]
@@ -530,15 +531,15 @@ class InsurgencyParser(Parser):
         # L 08/26/2012 - 05:37:56: rcon from "11.222.111.122:15349": command "say test"
         pass
 
-    @ger.gameEvent(r'^Banid: "(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*)>" was banned "for (?P<duration>.+)" by "(?P<admin>.*)"$')
+    @ger.gameEvent(r'^Banid: "(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>" was banned "for (?P<duration>.+)" by "(?P<admin>.*)"$')
     def on_banid(self, name, cid, guid, team, duration, admin):
         # L 08/28/2012 - 00:03:01: Banid: "courgette<91><STEAM_1:0:1111111><>" was banned "for 1.00 minutes" by "Console"
         client = self.storage.getClient(Client(guid=guid))
         if client:
             return self.getEvent("EVT_CLIENT_BAN_TEMP", {"duration": duration, "admin": admin, 'reason': None}, client)
 
-    @ger.gameEvent(r'^\[basecommands.smx\] ".+<\d+><.+><.*>" kicked "(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>.*)>"(?P<properties>.*)$')
-    def on_kicked(self, name, cid, guid, team, properties):
+    @ger.gameEvent(r'^\[basecommands.smx\] ".+?<\d+><(?P<admin_guid>[^<>"]+)><[^<>"]*>" kicked "(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>"(?P<properties>.*)$')
+    def on_kicked(self, admin_guid, name, cid, guid, team, properties):
         client = self.storage.getClient(Client(guid=guid))
         if client:
             p = parseProperties(properties)
@@ -562,7 +563,7 @@ class InsurgencyParser(Parser):
 
     @ger.gameEvent(r'''(?x)
         ^
-            "(?P<name>.+)<(?P<cid>\d+)><(?P<guid>.+)><(?P<team>\S+)>"
+            "(?P<name>.+?)<(?P<cid>\d+)><(?P<guid>[^<>"]+)><(?P<team>[^<>"]*)>"
             \ stuck
             \ \(position\ "(?P<position>.+?)"\)
             \ \(duration\ "(?P<duration>.+?)"\)
@@ -616,6 +617,9 @@ class InsurgencyParser(Parser):
         connects on slot 1.
         """
         plist = self.getPlayerList()
+        if plist is None:
+            self.warning('could not get the player list from the server: keeping the current one')
+            return None
 
         for cid, c in plist.items():
             client = self.clients.getByCID(cid)
@@ -896,7 +900,7 @@ class InsurgencyParser(Parser):
         """
         Returns a dict having players' id for keys and players' ping for values.
         """
-        clients = self.queryServerInfo()
+        clients = self.queryServerInfo() or {}  # None when the server did not answer
         pings = {}
         for cid, client in clients.items():
             pings[cid] = client.ping
@@ -924,11 +928,11 @@ class InsurgencyParser(Parser):
         """
         Return the next map in the map rotation list
         """
-        if "nextmap" in self.sm_plugins:
-            next_map = self.getCvar("sm_nextmap")
-            return next_map
-        else:
-            return 'Not available, Source Mod "nextmap" plugin not loaded'
+        if "nextmap" in [name.lower() for name in self.sm_plugins or ()]:
+            cvar = self.getCvar("sm_nextmap")
+            return cvar.value if cvar else None
+        self.warning('next map not available: the SourceMod plugin "Nextmap" is not loaded')
+        return None
 
     ####################################################################################################################
     #                                                                                                                  #
@@ -957,7 +961,9 @@ class InsurgencyParser(Parser):
 
         if data is not None:
             hfunc, param_dict = ger.getHandler(data)
-            if hfunc:
+            if hfunc and has_extra_identity(data, param_dict):
+                self.warning("ignoring a game log line which does not identify a single player: %r" % data)
+            elif hfunc:
                 self.verbose2("calling %s%r" % (hfunc.__name__, param_dict))
                 event = hfunc(self, **param_dict)
                 if event:
@@ -998,13 +1004,14 @@ class InsurgencyParser(Parser):
             bot = True
             hide = True
 
+        # drop outdated clients here: calling sync() would come back to this method, endlessly
         client = self.clients.getByGUID(guid)
         if client and client.cid != cid:
-            self.sync()
+            client.disconnect()
 
         client = self.clients.getByCID(cid)
         if client and client.guid != guid:
-            self.sync()
+            client.disconnect()
 
         client = self.clients.getByCID(cid)
 
@@ -1054,7 +1061,7 @@ class InsurgencyParser(Parser):
         if rv:
             self.verbose2('Status: %s' % rv)
             re_player = re.compile(r'^#\s*(?P<cid>\d+) (?:\d+) "(?P<name>.+)" (?P<guid>\S+) '
-                                   r'(?P<duration>\d+:\d+) (?P<ping>\d+) (?P<loss>\S+) (?P<state>\S+) '
+                                   r'(?P<duration>\d+(?::\d+)+) (?P<ping>\d+) (?P<loss>\S+) (?P<state>\S+) '
                                    r'(?P<rate>\d+) (?P<ip>\d+\.\d+\.\d+\.\d+):(?P<port>\d+)$')
             for line in rv.split('\n'):
                 if not line or line.startswith('L '):
@@ -1067,7 +1074,7 @@ class InsurgencyParser(Parser):
                     m = re.match(re_player, line)
                     if m:
                         client = self.getClientOrCreate(m.group('cid'), m.group('guid'), m.group('name'))
-                        client.ping = m.group('ping')
+                        client.ping = int(m.group('ping'))
                         client.ip = m.group('ip')
                         current_clients[client.cid] = client
             self.verbose2('Current Client List: %s' % current_clients)
@@ -1098,7 +1105,7 @@ class InsurgencyParser(Parser):
             self.error('%r is not a valid cvar name' % cvarName)
             return None
         rv = self.output.write(cvarName)
-        m = re.search(RE_CVAR, rv)
+        m = re.search(RE_CVAR, rv or '')
         if m:
             return Cvar(cvarName, value=m.group('value'), default=m.group('default'))
         else:

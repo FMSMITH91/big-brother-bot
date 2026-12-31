@@ -31,6 +31,7 @@ from b3.clients import Client
 from b3.config import XmlConfigParser
 from b3.fake import FakeClient
 from b3.parsers.csgo import CsgoParser
+from tests.core.parsers.source_log_checks import SourceLogChecks
 from tests.core.parsers.source_rcon_injection import RconInjectionChecks
 
 
@@ -197,8 +198,8 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_killed(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_22")
-        bot17 = FakeClient(self.parser, name="Ringo", guid="BOT_17")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT22")
+        bot17 = FakeClient(self.parser, name="Ringo", guid="BOT17")
         bot22.connects("22")
         bot17.connects("17")
 
@@ -229,8 +230,8 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_killed_but_really_is_teamkill(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_22")
-        bot17 = FakeClient(self.parser, name="Ringo", guid="BOT_17")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT22")
+        bot17 = FakeClient(self.parser, name="Ringo", guid="BOT17")
         bot22.connects("22")
         bot17.connects("17")
         # WHEN
@@ -242,7 +243,7 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_killed_but_really_is_suicide(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_22")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT22")
         bot22.connects("22")
         # WHEN
         self.clear_events()
@@ -253,7 +254,7 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_committed_suicide(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_22")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT22")
         bot22.connects("22")
 
         # WHEN
@@ -404,7 +405,7 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_kicked_by_console(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_22")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT22")
         bot22.connects("22")
         # WHEN
         self.clear_events()
@@ -427,7 +428,7 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_bot_entered(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_22")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT22")
         bot22.connects("22")
         # WHEN
         self.clear_events()
@@ -451,7 +452,7 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_bot_join_team(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_11")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT11")
         bot22.connects("11")
         # WHEN
         self.clear_events()
@@ -489,7 +490,7 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_bot_switched_team(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_11")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT11")
         bot22.connects("11")
         # WHEN
         self.clear_events()
@@ -523,8 +524,8 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_player_assited_killing(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_22")
-        bot17 = FakeClient(self.parser, name="Ringo", guid="BOT_17")
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT22")
+        bot17 = FakeClient(self.parser, name="Ringo", guid="BOT17")
         bot22.connects("22")
         bot17.connects("17")
 
@@ -731,7 +732,7 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_EVT_SUPERLOGS_WEAPONSTATS(self):
         # GIVEN
-        bot48 = FakeClient(self.parser, name="Gunner", guid="BOT_48", team=TEAM_RED)
+        bot48 = FakeClient(self.parser, name="Gunner", guid="BOT48", team=TEAM_RED)
         bot48.connects("48")
         # WHEN
         self.clear_events()
@@ -751,7 +752,7 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_EVT_SUPERLOGS_WEAPONSTATS2(self):
         # GIVEN
-        bot = FakeClient(self.parser, name="Vitaliy", guid="BOT_51", team=TEAM_RED)
+        bot = FakeClient(self.parser, name="Vitaliy", guid="BOT51", team=TEAM_RED)
         bot.connects("51")
         # WHEN
         self.clear_events()
@@ -783,9 +784,9 @@ class Test_gamelog_parsing(CsgoTestCase):
 
     def test_killed_with_SuperLogs_plugin(self):
         # GIVEN
-        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT_22", team=TEAM_BLUE)
-        bot17 = FakeClient(self.parser, name="Ringo", guid="BOT_17", team=TEAM_RED)
-        bot4 = FakeClient(self.parser, name="F00", guid="BOT_4", team=TEAM_BLUE)
+        bot22 = FakeClient(self.parser, name="Pheonix", guid="BOT22", team=TEAM_BLUE)
+        bot17 = FakeClient(self.parser, name="Ringo", guid="BOT17", team=TEAM_RED)
+        bot4 = FakeClient(self.parser, name="F00", guid="BOT4", team=TEAM_BLUE)
         bot22.connects("22")
         bot17.connects("17")
         bot4.connects("4")
@@ -1030,16 +1031,16 @@ L 08/28/2012 - 01:16:28: rcon from "11.222.111.222:4107": command "listmaps"
         with patch.object(self.parser, "queryServerInfo") as queryServerInfo_Mock:
             # WHEN
             queryServerInfo_Mock.return_value = {
-                '3': Client(ping="45"),
-                '4': Client(ping="112"),
-                '12': Client(ping="54"),
+                '3': Client(ping=45),
+                '4': Client(ping=112),
+                '12': Client(ping=54),
             }
             rv = self.parser.getPlayerPings()
             # THEN
             self.assertEqual(3, len(rv))
-            self.assertEqual("45", rv['3'])
-            self.assertEqual("112", rv['4'])
-            self.assertEqual("54", rv['12'])
+            self.assertEqual(45, rv['3'])
+            self.assertEqual(112, rv['4'])
+            self.assertEqual(54, rv['12'])
 
 
     @unittest.skip("TODO")
@@ -1118,7 +1119,7 @@ PENDING:   (fs) training1.bsp""")
         self.assertEqual("194", client.cid)
         self.assertEqual("courgette", client.name)
         self.assertEqual("STEAM_1:0:1111111", client.guid)
-        self.assertEqual("67", client.ping)
+        self.assertEqual(67, client.ping)
         self.assertEqual("11.222.111.222", client.ip)
 
 
@@ -1164,9 +1165,9 @@ L 09/10/2012 - 15:21:28: rcon from "109.70.148.17:3552": command "status"'''.dec
         self.assertEqual('cs_foobar', self.parser.game.mapName)
         self.assertEqual('UK - #2 Zombie Escape || FastDL - EHDGaming.co.uk [B3]', self.parser.game.sv_hostname)
         self.assertEqual(14, len(rv))
-        assert_client(rv, "12", "nooky treac", "STEAM_1:1:00000807", "505", "111.111.181.248")
-        assert_client(rv, "4", "karta218", "STEAM_1:0:00000003", "548", "111.111.114.142")
-        assert_client(rv, "30", "骨 xX Assassine Xx 骨 ;)", "STEAM_1:0:00000823", "111", "194.208.143.16")
+        assert_client(rv, "12", "nooky treac", "STEAM_1:1:00000807", 505, "111.111.181.248")
+        assert_client(rv, "4", "karta218", "STEAM_1:0:00000003", 548, "111.111.114.142")
+        assert_client(rv, "30", "骨 xX Assassine Xx 骨 ;)", "STEAM_1:0:00000823", 111, "194.208.143.16")
         self.assertIn("6", rv)
         self.assertIn("7", rv)
         self.assertIn("10", rv)
@@ -1174,8 +1175,8 @@ L 09/10/2012 - 15:21:28: rcon from "109.70.148.17:3552": command "status"'''.dec
         self.assertIn("27", rv)
         self.assertIn("15", rv)
         self.assertIn("28", rv)
-        assert_client(rv, "25", "кровососуший", "STEAM_1:1:00000018", "91", "111.111.237.162")
-        assert_client(rv, "23", "MṢ Xilver", "STEAM_1:0:00000813", "131", "111.111.215.27")
+        assert_client(rv, "25", "кровососуший", "STEAM_1:1:00000018", 91, "111.111.237.162")
+        assert_client(rv, "23", "MṢ Xilver", "STEAM_1:0:00000813", 131, "111.111.215.27")
         self.assertIn("26", rv)
 
 
@@ -1428,3 +1429,7 @@ class Test_rcon_injection_and_tempban_duration(RconInjectionChecks, CsgoTestCase
         if hasattr(self, "parser"):
             del self.parser.clients
             self.parser.working = False
+
+
+class Test_identities_status_and_maps(SourceLogChecks, CsgoTestCase):
+    pass
