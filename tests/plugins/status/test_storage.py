@@ -89,3 +89,12 @@ class Test_client_storage(B3TestCase):
             cursor.moveNext()
         cursor.close()
         self.assertIn(name, [row.get('Name') for row in rows])
+
+
+class Test_client_name_columns(B3TestCase):
+
+    def test_long_enough_for_a_name_with_colors(self):
+        # 32 characters did not hold a name full of color codes: the client was missing from the table
+        for protocol, schema in StatusPlugin._schema.items():
+            for column in ('Name', 'ColorName'):
+                self.assertRegex(schema['cvars'], r'\s%s VARCHAR\(255\)' % column, protocol)
