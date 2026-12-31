@@ -27,7 +27,6 @@ import re
 import types
 import time
 
-from b3.clients import Client
 from b3.events import Event
 from b3.functions import time2minutes
 from b3.parsers.iourt41 import Iourt41Parser
