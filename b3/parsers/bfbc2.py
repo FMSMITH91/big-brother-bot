@@ -172,9 +172,13 @@ class Bfbc2Parser(AbstractParser):
     def saybigqueuelistenerworker(self):
         while self.working:
             msg = self.saybigqueue.get()
-            for line in self.getWrap(self.stripColors(prefixText([self.msgPrefix], msg))):
-                self.write(self.getCommand('saybig', message=line, duration=2400))
-                time.sleep(self._message_delay)
+            try:
+                for line in self.getWrap(self.stripColors(prefixText([self.msgPrefix], msg))):
+                    self.write(self.getCommand('saybig', message=line, duration=2400))
+                    time.sleep(self._message_delay)
+            except Exception as err:
+                # a message refused by the game server must not stop the next ones
+                self.error('could not say %r: %s', msg, err)
 
     def checkVersion(self):
         version = self.output.write('version')

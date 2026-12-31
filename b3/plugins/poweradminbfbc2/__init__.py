@@ -424,7 +424,11 @@ class Poweradminbfbc2Plugin(b3.plugin.Plugin):
         else:
             if re.match('^[a-z0-9_.]+.txt$', data, re.I):
                 self.debug('loading maplist = [%s]', data)
-                self.console.write(('mapList.load %s' % data))
+                try:
+                    self.console.write(('mapList.load', data))
+                except FrostbiteCommandFailedError as err:
+                    self.warning('could not load maplist: %s' % err)
+                    client.message('ERROR: %s' % str(err))
             else:
                 self.error('%s is not a valid maplist', data)
 
@@ -444,7 +448,7 @@ class Poweradminbfbc2Plugin(b3.plugin.Plugin):
         time.sleep(1)
         data = self.console.write(('admin.currentLevel',))
         self.console.write(('mapList.clear',))
-        self.console.write(('mapList.append', data))
+        self.console.write(('mapList.append', data[0]))
         self.console.write(('admin.runNextLevel',))
         self.console.write(('mapList.load',))
         
@@ -497,7 +501,7 @@ class Poweradminbfbc2Plugin(b3.plugin.Plugin):
                     # the wanted map is not in the current cycle
                     # insert the map in the cycle
                     mapindex = self.console.write(('mapList.nextLevelIndex',))
-                    self.console.write(('mapList.insert', mapindex, levelname))
+                    self.console.write(('mapList.insert', mapindex[0], levelname))
                 if client:
                     cmd.sayLoudOrPM(client, 'nextmap set to %s' % self.console.getEasyName(levelname))
             else:

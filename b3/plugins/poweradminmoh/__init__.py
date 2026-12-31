@@ -715,7 +715,7 @@ class PoweradminmohPlugin(b3.plugin.Plugin):
                     # the wanted map is not in the current cycle
                     # insert the map in the cycle
                     mapindex = self.console.write(('mapList.nextLevelIndex',))
-                    self.console.write(('mapList.insert', mapindex, levelname))
+                    self.console.write(('mapList.insert', mapindex[0], levelname))
                 if client:
                     cmd.sayLoudOrPM(client, 'nextmap set to %s' % self.console.getEasyName(levelname))
             else:

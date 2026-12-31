@@ -25,7 +25,9 @@
 import sys
 import unittest
 from unittest.mock import Mock # http://www.voidspace.org.uk/python/mock/mock.html
+from b3.parsers.frostbite2.protocol import CommandDisallowedError
 from b3.parsers.frostbite2.protocol import CommandFailedError
+from b3.parsers.frostbite2.protocol import CommandUnknownCommandError
 from b3.plugins.poweradminbf3 import Poweradminbf3Plugin
 
 
@@ -34,6 +36,21 @@ class Test_load_server_config(unittest.TestCase):
     def setUp(self):
         self.console = Mock()
         self.p = Poweradminbf3Plugin(self.console)
+
+    def test_command_not_allowed_does_not_stop_the_loading(self):
+        for error in (CommandDisallowedError(['CommandDisallowedOnRanked']),
+                      CommandUnknownCommandError(['UnknownCommand'])):
+            self.console.reset_mock()
+
+            def write(cmd):
+                if cmd[0] == 'vars.b':
+                    raise error
+                return []
+            self.console.write.side_effect = write
+            client = Mock()
+            self.p.load_server_config(client, "theConfName", ("vars.a 1", "vars.b 2", "vars.c 3"))
+            self.console.write.assert_any_call(('vars.c', '3'))
+            self.assertIn(error.message[0], client.message.call_args_list[0][0][0])
 
     def test_empty_file(self):
         self.p = self.p
