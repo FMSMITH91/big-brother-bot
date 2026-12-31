@@ -935,47 +935,56 @@ class Client(object):
         if not self.authed and self.guid and not self.authorizing:
             self.authorizing = True
 
-            name = self.name
-            ip = self.ip
+            name, exactName, ip = self.name, self._exactName, self.ip
             try:
-                inStorage = self.console.storage.getClient(self)
-            except KeyError as msg:
-                self.console.debug('Client not found %s: %s', self.guid, msg)
-                inStorage = False
+                return self._auth(name, ip)
             except Exception as e:
-                self.console.error('Auth self.console.storage.getClient(client) - %s\n%s', e,
+                # most likely the database: the player is not authenticated (nor his bans checked), a later call to
+                # auth() can try again with what the game server said about him
+                self.console.error('Could not authenticate client [%s] %s: %s\n%s', self.cid, name, e,
                                    traceback.extract_tb(sys.exc_info()[2]))
-                self.authorizing = False
+                self.authed = False
+                self._name, self._exactName, self._ip = name, exactName, ip
                 return False
-
-            if inStorage:
-                self.console.bot('Client found in storage %s: welcome back %s', str(self.id), self.name)
-                self.lastVisit = self.timeEdit
-            else:
-                self.console.bot('Client not found in the storage %s: create new', str(self.guid))
-
-            self.connections = int(self.connections) + 1
-            self.name = name
-            self.ip = ip
-            self.save()
-            self.authed = True
-
-            self.console.debug('Client authorized: [%s] %s - %s', self.cid, self.name, self.guid)
-
-            # check for bans
-            if self.numBans > 0:
-                ban = self.lastBan
-                if ban:
-                    self.reBan(ban)
-                    self.authorizing = False
-                    return False
-
-            self.refreshLevel()
-            self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
-            self.authorizing = False
-            return self.authed
+            finally:
+                self.authorizing = False
         else:
             return False
+
+    def _auth(self, name, ip):
+        """
+        Load the client from the storage (or create it) and check his bans. Raises if the storage fails.
+        """
+        try:
+            inStorage = self.console.storage.getClient(self)
+        except KeyError as msg:
+            self.console.debug('Client not found %s: %s', self.guid, msg)
+            inStorage = False
+
+        if inStorage:
+            self.console.bot('Client found in storage %s: welcome back %s', str(self.id), self.name)
+            self.lastVisit = self.timeEdit
+        else:
+            self.console.bot('Client not found in the storage %s: create new', str(self.guid))
+
+        self.connections = int(self.connections) + 1
+        self.name = name
+        self.ip = ip
+        self.save()
+        self.authed = True
+
+        self.console.debug('Client authorized: [%s] %s - %s', self.cid, self.name, self.guid)
+
+        # check for bans
+        if self.numBans > 0:
+            ban = self.lastBan
+            if ban:
+                self.reBan(ban)
+                return False
+
+        self.refreshLevel()
+        self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
+        return self.authed
 
     def __str__(self):
         return "Client<@%s:%s|%s:\"%s\":%s>" % (self.id, self.guid, self.pbid, self.name, self.cid)
@@ -1770,5 +1779,10 @@ class Clients(dict):
         Authorize the online clients.
         Must not be called directly: always use authorize_clients().
         """
-        self.console.authorizeClients()
-        self._authorizing = False
+        try:
+            self.console.authorizeClients()
+        except Exception as e:
+            self.console.error('Could not authorize the connected clients: %s\n%s', e,
+                               traceback.extract_tb(sys.exc_info()[2]))
+        finally:
+            self._authorizing = False

@@ -143,6 +143,48 @@ class Test_Client(B3TestCase):
 
 
 
+class Test_auth_database_errors(B3TestCase):
+    """
+    A database error while a player is authenticated must neither lock him out until he reconnects nor make a new
+    player of him.
+    """
+
+    def setUp(self):
+        B3TestCase.setUp(self)
+        known = Client(console=self.console, guid='knownguid', name='old name', ip='1.1.1.1')
+        known.save()
+        self.known_id = known.id
+        self.client = Client(console=self.console, cid='4', guid='knownguid', name='^1new name', ip='2.2.2.2')
+
+    def check_retry(self):
+        self.assertFalse(self.client.authed)
+        self.assertFalse(self.client.authorizing)
+        self.assertEqual(('new name', '^1new name^7', '2.2.2.2'),
+                         (self.client.name, self.client.exactName, self.client.ip))
+        self.assertTrue(self.client.auth())
+        self.assertEqual(self.known_id, self.client.id)
+        self.assertEqual(('new name', '2.2.2.2'), (self.client.name, self.client.ip))
+        self.assertEqual(1, self.console.storage.getCounts()['clients'])
+
+    def test_error_while_loading(self):
+        # not a KeyError: the storage did not say that this player is unknown
+        with patch.object(self.console.storage, 'getClient', side_effect=OSError('database is locked')), \
+                patch.object(self.console.storage, 'setClient') as setClient:
+            self.assertFalse(self.client.auth())
+        self.assertFalse(setClient.called)
+        self.check_retry()
+
+    def test_error_while_saving(self):
+        with patch.object(self.console.storage, 'setClient', side_effect=OSError('database is locked')):
+            self.assertFalse(self.client.auth())
+        self.check_retry()
+
+    def test_error_while_checking_the_bans(self):
+        with patch.object(self.console.storage, 'numPenalties', side_effect=OSError('database is locked')):
+            self.assertFalse(self.client.auth())
+        self.check_retry()
+
+
 class Test_Client_groups(B3TestCase):
 
     def setUp(self):
