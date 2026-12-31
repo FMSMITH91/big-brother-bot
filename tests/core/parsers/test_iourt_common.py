@@ -428,6 +428,37 @@ class Test_player_without_cl_guid(IourtTestCase):
             self.assertNotEqual(parser.clients.getByCID('3').guid, parser.clients.getByCID('4').guid)
 
 
+class Test_bans(IourtTestCase):
+
+    def test_ban_and_tempban(self):
+        for parser in self.each():
+            for guid, ban, penalty in ((GUID_JOE, lambda c: c.ban('cheating'), 'Ban'),
+                                       (GUID_JACK, lambda c: c.tempban('spam', '', 60), 'TempBan')):
+                parser.parseLine(r'ClientUserinfo: 3 \ip\1.2.3.4:27960\name\Joe\cl_guid' + '\\' + guid)
+                joe = parser.clients.getByCID('3')
+                self.assertTrue(joe.authed)
+                del parser.server.sent[:]
+                ban(joe)
+                self.assertTrue([c for c in parser.server.sent if ' 3' in c or '1.2.3.4' in c], parser.server.sent)
+                self.assertEqual(penalty, joe.lastBan.type)
+                self.assertIsNone(parser.clients.getByCID('3'))
+
+    def test_ban_by_slot_number(self):
+        for parser in self.each():
+            parser.ban('3', 'cheating')
+            parser.tempban('3', 'spam', 60)
+            self.assertEqual(2, len([c for c in parser.server.sent if ' 3' in c]), parser.server.sent)
+
+    def test_guest_is_kicked_instead(self):
+        for parser in self.each(versions=('42', '43')):
+            for action in ('ban', 'tempban'):
+                parser.parseLine(r'ClientUserinfo: 3 \ip\1.2.3.4:27960\name\Joe')
+                del parser.server.sent[:]
+                getattr(parser, action)(parser.clients.getByCID('3'), 'cheating')
+                self.assertTrue([c for c in parser.server.sent if 'kick' in c], parser.server.sent)
+                self.assertIsNone(parser.clients.getByCID('3'))
+
+
 class Test_sync(IourtTestCase):
 
     def test_no_answer_is_not_an_empty_server(self):
