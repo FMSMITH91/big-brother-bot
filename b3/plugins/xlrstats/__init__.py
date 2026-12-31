@@ -352,8 +352,9 @@ class XlrstatsPlugin(b3.plugin.Plugin):
                 if os.path.isfile(sql_path):
                     try:
                         with open(sql_path, 'r') as sql_file:
-                            query = self.console.storage.getQueriesFromFile(sql_file)[0]
-                        self.console.storage.query(query % v)
+                            queries = self.console.storage.getQueriesFromFile(sql_file)
+                        for query in queries:
+                            self.console.storage.query(query % v)
                     except Exception as e:
                         self.error("could not create schema for database table '%s': %s", v, e)
                     else:
@@ -2020,7 +2021,7 @@ class XlrstatshistoryPlugin(b3.plugin.Plugin):
             # install crontabs
             self._cronTabMonth = b3.cron.PluginCronTab(self, self.snapshot_month, 0, 0, 0, 1, '*', '*')
             self.console.cron + self._cronTabMonth
-            self._cronTabWeek = b3.cron.PluginCronTab(self, self.snapshot_week, 0, 0, 0, '*', '*', 1)  # day 1 is monday
+            self._cronTabWeek = b3.cron.PluginCronTab(self, self.snapshot_week, 0, 0, 0, '*', '*', 0)  # day 0 is monday for b3.cron
             self.console.cron + self._cronTabWeek
         except Exception as msg:
             self.error('unable to install history crontabs: %s', msg)

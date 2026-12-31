@@ -22,6 +22,7 @@
 #                                                                     #
 # ################################################################### #
 
+import calendar
 import datetime
 import logging
 import os
@@ -899,3 +900,38 @@ class Test_webfront_version(XlrstatsTestCase):
         with patch('urllib.request.urlopen', side_effect=OSError) as urlopen:
             self.p.getWebsiteVariables()
         urlopen.assert_called_once_with('http://localhost/xlrstats/?config=0&func=pluginreq')
+
+
+class Test_weekly_snapshot(XlrstatsTestCase):
+
+    def test_runs_on_monday(self):
+        self.init()
+        tab = self.p._xlrstatsHistoryPlugin._cronTabWeek
+        days = [d for d in range(27, 32) if tab.match(time.gmtime(calendar.timegm((2026, 12, d, 0, 0, 0))))]
+        self.assertEqual([28], days)  # 2026-12-28 is a Monday
+
+
+class Test_postgresql_schema(XlrstatsTestCase):
+
+    def test_no_reference_to_other_tables(self):
+        """
+        player_id, killer_id and target_id hold ids of the playerstats table (not of clients), the table names are
+        configurable, and purging a player deletes his playerstats row first: foreign keys cannot work.
+        """
+        folder = os.path.join(os.path.dirname(b3_module__file__), 'plugins', 'xlrstats', 'sql', 'postgresql')
+        files = sorted(os.listdir(folder))
+        self.assertEqual(13, len(files))
+        for name in files:
+            with open(os.path.join(folder, name)) as f:
+                sql = f.read()
+            self.assertNotIn('REFERENCES', sql, name)
+            self.assertNotIn('CONSTRAINT', sql, name)  # constraint names are unique in the schema, not in the table
+            self.assertNotIn('SMALLINT', sql, name)
+
+    def test_all_the_statements_of_a_schema_file_are_run(self):
+        self.p.playermaps_table = 'other_playermaps'
+        statements = ['CREATE TABLE %s (id INTEGER, player_id INTEGER)', 'CREATE INDEX other_idx ON %s (player_id)']
+        with patch.object(self.console.storage, 'getQueriesFromFile', return_value=statements):
+            self.p.build_database_schema()
+        cursor = self.console.storage.query("SELECT name FROM sqlite_master WHERE name = 'other_idx'")
+        self.assertFalse(cursor.EOF)
