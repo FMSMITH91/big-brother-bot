@@ -150,6 +150,7 @@ class StatusPlugin(b3.plugin.Plugin):
         """
         Load plugin configuration.
         """
+        self._ftpstatus = False
         try:
 
             if self.config.get('settings', 'output_file')[0:6] == 'ftp://':
