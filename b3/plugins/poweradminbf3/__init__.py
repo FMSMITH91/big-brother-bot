@@ -40,6 +40,7 @@ from b3.functions import getCmd
 from b3.functions import soundex
 from b3.functions import levenshteinDistance
 from configparser import NoOptionError
+from b3.parsers.frostbite2.protocol import CommandError
 from b3.parsers.frostbite2.protocol import CommandFailedError
 from b3.parsers.frostbite2.util import MapListBlock
 from b3.parsers.frostbite2.util import PlayerInfoBlock
@@ -1352,7 +1353,7 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
                 # set cvar
                 try:
                     self.console.write((m.group('cvar'), m.group('value')))
-                except CommandFailedError as err:
+                except CommandError as err:
                     self._sendMessage(client, 'Error "%s" received at line %s when sending "%s" to server' % (err.message, line_index, line))
             else:
                 # read cvar
@@ -1360,20 +1361,24 @@ class Poweradminbf3Plugin(Plugin, vip_commands_mixin):
                     result = self.console.write((m.group('cvar'),))
                     if len(result):
                         self._sendMessage(client, ("%s is \"%s\"" % (m.group('cvar'), result[0])))
-                except CommandFailedError as err:
+                except CommandError as err:
                     self._sendMessage(client, 'Error "%s" received at line %s when sending "%s" to server' % (err.message, line_index, m.group('cvar')))
 
         if len(map_item_matches):
-            self.console.write(('mapList.clear',)) # clear current in-memory map rotation list
+            try:
+                self.console.write(('mapList.clear',)) # clear current in-memory map rotation list
+            except CommandError as err:
+                self._sendMessage(client, "Error clearing the map rotation list, maps not loaded: %s" % err.message)
+                return
             for line_index, line, m in map_item_matches:
                 try:
                     self.console.write(('mapList.add', m.group('map_id'), m.group('gamemode'), m.group('num_rounds')))
-                except CommandFailedError as err:
+                except CommandError as err:
                     self._sendMessage(client, "Error adding map \"%s\" on line %s : %s" % (line, line_index, err.message))
             try:
                 self.console.write(('mapList.save',)) # write current in-memory map list to server config file so if the server restarts our list is recovered.
                 self._sendMessage(client, "New map rotation list written to disk.")
-            except CommandFailedError as err:
+            except CommandError as err:
                 self._sendMessage(client, "Error writing map rotation list to disk. %s" % err.message)
 
         self._sendMessage(client, ("config \"%s\" loaded" % config_name))
