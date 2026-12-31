@@ -75,7 +75,7 @@ class Test_players(unittest.TestCase):
         return sorted(c.name for c in self.parser.clients.getList())
 
     def test_found_by_slot(self):
-        self.assertEqual(['Courgette'], [c.name for c in self.parser.clients.getByMagic('2')])
+        self.assertEqual('Courgette', self.parser.clients.getByCID('2').name)
 
     def test_world(self):
         self.assertEqual('WORLD', self.parser.clients.getByCID('-1').name)
