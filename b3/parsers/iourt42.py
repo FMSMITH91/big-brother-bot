@@ -100,81 +100,77 @@ class Iourt42Client(Client):
         The FSA is a worldwide identifier while the cl_guid only identify a player on a given game server.
         See http://forum.bigbrotherbot.net/urban-terror-4-2/urt-4-2-discussion/
         """
-        if not self.authed and self.guid and not self.authorizing:
-
-            self.authorizing = True
-
-            name = self.name
-            pbid = self.pbid
-            guid = self.guid
-            ip = self.ip
-
-            if not pbid and self.cid:
-                fsa_info = self.console.queryClientFrozenSandAccount(self.cid)
-                self.pbid = pbid = fsa_info.get('login', None)
-
-            self.console.verbose("Auth with %r", {'name': name, 'ip': ip, 'pbid': pbid, 'guid': guid})
-
-            # FSA will be found in pbid
-            if not self.pbid:
-                # auth with cl_guid only
-                try:
-                    in_storage = self.auth_by_guid()
-                    # fix up corrupted data due to bug #162
-                    if in_storage and in_storage.pbid == 'None':
-                        in_storage.pbid = None
-                except Exception as e:
-                    self.console.error("Auth by guid failed", exc_info=e)
-                    self.authorizing = False
-                    return False
-            else:
-                # auth with FSA
-                try:
-                    in_storage = self.auth_by_pbid()
-                except Exception as e:
-                    self.console.error("Auth by FSA failed", exc_info=e)
-                    self.authorizing = False
-                    return False
-
-                if not in_storage:
-                    # fallback on auth with cl_guid only
-                    try:
-                        in_storage = self.auth_by_guid()
-                    except Exception as e:
-                        self.console.error("Auth by guid failed (when no known FSA)", exc_info=e)
-                        self.authorizing = False
-                        return False
-
-            if in_storage:
-                self.lastVisit = self.timeEdit
-                self.console.bot("Client found in the storage @%s: welcome back %s [FSA: '%s']", self.id, self.name, self.pbid)
-            else:
-                self.console.bot("Client not found in the storage %s [FSA: '%s'], create new", str(self.guid), self.pbid)
-
-            self.connections = int(self.connections) + 1
-            self.name = name
-            self.ip = ip
-            if pbid:
-                self.pbid = pbid
-            self.save()
-            self.authed = True
-
-            self.console.debug("Client authorized: %s [@%s] [GUID: '%s'] [FSA: '%s']", self.name, self.id, self.guid, self.pbid)
-
-            # check for bans
-            if self.numBans > 0:
-                ban = self.lastBan
-                if ban:
-                    self.reBan(ban)
-                    self.authorizing = False
-                    return False
-
-            self.refreshLevel()
-            self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
-            self.authorizing = False
-            return self.authed
-        else:
+        if self.authed or not self.guid or self.authorizing:
             return False
+
+        self.authorizing = True
+        client_id, guid = self.id, self.guid
+        try:
+            return self._authorize()
+        except Exception as e:
+            # typically a database error: it tells nothing about who this player is, so he is neither authenticated
+            # nor stored as a new player
+            self.console.error("Auth failed for client %s", guid, exc_info=e)
+            self.authed = False
+            self.id = client_id
+            self._guid = guid
+            return False
+        finally:
+            self.authorizing = False
+
+    def _authorize(self):
+        """
+        Find this client in the storage (or create him) and check his bans.
+        :raise Exception: when the storage cannot be queried
+        """
+        name = self.name
+        pbid = self.pbid
+        guid = self.guid
+        ip = self.ip
+
+        if not pbid and self.cid:
+            fsa_info = self.console.queryClientFrozenSandAccount(self.cid)
+            self.pbid = pbid = fsa_info.get('login', None)
+
+        self.console.verbose("Auth with %r", {'name': name, 'ip': ip, 'pbid': pbid, 'guid': guid})
+
+        # FSA will be found in pbid
+        if not self.pbid:
+            # auth with cl_guid only
+            in_storage = self.auth_by_guid()
+            # fix up corrupted data due to bug #162
+            if in_storage and in_storage.pbid == 'None':
+                in_storage.pbid = None
+        else:
+            # auth with FSA, fallback on auth with cl_guid only
+            in_storage = self.auth_by_pbid() or self.auth_by_guid()
+
+        if in_storage:
+            self.lastVisit = self.timeEdit
+            self.console.bot("Client found in the storage @%s: welcome back %s [FSA: '%s']", self.id, self.name, self.pbid)
+        else:
+            self.console.bot("Client not found in the storage %s [FSA: '%s'], create new", str(self.guid), self.pbid)
+
+        self.connections = int(self.connections) + 1
+        self.name = name
+        self.ip = ip
+        if pbid:
+            self.pbid = pbid
+        self.save()
+        self.authed = True
+
+        self.console.debug("Client authorized: %s [@%s] [GUID: '%s'] [FSA: '%s']", self.name, self.id, self.guid, self.pbid)
+
+        # check for bans
+        if self.numBans > 0:
+            ban = self.lastBan
+            if ban:
+                self.reBan(ban)
+                return False
+
+        self.refreshLevel()
+        self.console.queueEvent(self.console.getEvent('EVT_CLIENT_AUTH', data=self, client=self))
+        return self.authed
 
     def __str__(self):
         return "Client42<@%s:%s|%s:\"%s\":%s>" % (self.id, self.guid, self.pbid, self.name, self.cid)
