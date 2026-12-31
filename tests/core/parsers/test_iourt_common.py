@@ -297,6 +297,7 @@ class Test_frozen_sand_account(IourtTestCase):
     def join(self, parser, whois, extra=''):
         original = parser.write
         parser.write = lambda cmd, *a, **kw: whois if cmd == 'auth-whois 3' else original(cmd, *a, **kw)
+        parser.server.players['3'] = ('Joe', GUID_JOE, '1.2.3.4', 'RED')
         parser.parseLine('ClientUserinfo: ' + Test_auth_retry.USERINFO + extra)
         return parser.clients.getByCID('3')
 
@@ -425,7 +426,8 @@ class Test_player_without_cl_guid(IourtTestCase):
         for parser in self.each(versions=('42', '43')):
             parser.parseLine(r'ClientUserinfo: 3 \ip\1.2.3.4:27960\name\Joe')
             parser.parseLine(r'ClientUserinfo: 4 \ip\9.9.9.9:27960\name\Evil\cl_guid\1.2.3.4')
-            self.assertNotEqual(parser.clients.getByCID('3').guid, parser.clients.getByCID('4').guid)
+            evil = parser.clients.getByCID('4')
+            self.assertEqual(('', False, 0), (evil.guid, evil.authed, evil.id))
 
 
 class Test_bans(IourtTestCase):
@@ -475,3 +477,220 @@ class Test_sync(IourtTestCase):
                 parser.write = Mock(return_value=answer)
                 self.assertIsNone(parser.sync())
             self.assertIs(joe, parser.clients.getByCID('2'))
+
+
+class Test_cl_guid(IourtTestCase):
+
+    def test_only_what_the_game_makes(self):
+        for sent in ('1.2.3.4', 'WORLD', 'BOT4', 'A' * 31, 'A' * 33, 'G' * 32, 'A' * 31 + '\u0663'):
+            for parser in self.each():
+                # GIVEN an admin known by his address (4.1), or by a guid which the game does not make
+                from b3.clients import Client
+                for guid in {sent, '1.2.3.4'}:
+                    Client(console=parser, name='Boss', guid=guid, groupBits=128).save()
+                # WHEN
+                parser.parseLine(r'ClientUserinfo: 4 \ip\9.9.9.9:27960\name\Evil\cl_guid' + '\\' + sent)
+                # THEN he is treated like a player without cl_guid
+                evil = parser.clients.getByCID('4')
+                self.assertEqual(('9.9.9.9' if parser.gameName == 'iourt41' else '', 0), (evil.guid, evil.maxLevel))
+
+    def test_real_ones(self):
+        for guid in (GUID_JOE, '58D4069246865BB5A85F20FB60ED6F65', '58d4069246865bb5a85f20fb60ed6f65'):
+            for parser in self.each():
+                parser.parseLine(r'ClientUserinfo: 4 \ip\9.9.9.9:27960\name\Joe\cl_guid' + '\\' + guid)
+                self.assertEqual(guid, parser.clients.getByCID('4').guid)
+
+
+class Test_chat_line(IourtTestCase):
+
+    LINES = ('say: %s %s: !hi', 'sayteam: %s %s: !hi', 'saytell: %s 0 %s: !hi')
+
+    def each(self, players=None, versions=VERSIONS):
+        for parser in super(Test_chat_line, self).each(players, versions):
+            self.now = 1000
+            parser.time = lambda: self.now
+            parser.queueEvent = Mock()
+            # an admin on slot 0
+            self.connect(parser, '0', 'Boss', GUID_JOE, '1.2.3.4')
+            boss = parser.clients.getByCID('0')
+            boss.groupBits = 128
+            boss.save()
+            yield parser
+
+    @staticmethod
+    def connect(parser, slot, name, guid, ip):
+        parser.server.players[slot] = (name, guid, ip, 'RED')
+        parser.parseLine(r'ClientUserinfo: %s \ip\%s:27960\name\%s\cl_guid\%s' % (slot, ip, name, guid))
+        parser.parseLine(r'ClientUserinfoChanged: %s n\%s\t\1' % (slot, name))
+
+    def speaker(self, parser, line):
+        """
+        Return (slot, name) of the player to whom B3 gives this line, or None.
+        """
+        parser.queueEvent.reset_mock()
+        parser.parseLine(line)
+        events = [c[0][0] for c in parser.queueEvent.call_args_list]
+        events = [e for e in events if 'SAY' in parser.getEventKey(e.type)]
+        for event in events:
+            self.assertEqual('!hi', event.data)
+        return (events[0].client.cid, events[0].client.name) if events else None
+
+    def test_player_who_left_and_had_the_name_of_an_admin(self):
+        for line in self.LINES:
+            for parser in self.each():
+                self.connect(parser, '5', 'Boss', GUID_JACK, '9.9.9.9')
+                self.assertEqual(('5', 'Boss'), self.speaker(parser, line % ('5', 'Boss')))
+                # WHEN B3 kicks him while the log has more of his lines
+                parser.clients.getByCID('5').kick('bye')
+                del parser.server.players['5']
+                # THEN
+                self.now += 60
+                self.assertIsNone(self.speaker(parser, line % ('5', 'Boss')))
+                # WHEN someone else is on the slot
+                parser.server.players['5'] = ('Jim', 'C' * 32, '7.7.7.7', 'RED')
+                self.now += 60
+                self.assertIsNone(self.speaker(parser, line % ('5', 'Boss')))
+
+    def test_name_of_an_admin_on_the_slot_of_another_player(self):
+        for line in self.LINES:
+            for parser in self.each():
+                self.connect(parser, '5', 'Jack', GUID_JACK, '9.9.9.9')
+                self.assertIsNone(self.speaker(parser, line % ('5', 'Boss')))
+                self.assertEqual('Jack', parser.clients.getByCID('5').name)
+
+    def test_lost_rename_line(self):
+        for line in self.LINES:
+            for parser in self.each():
+                self.connect(parser, '5', 'Jack', GUID_JACK, '9.9.9.9')
+                jack = parser.clients.getByCID('5')
+                parser.server.players['5'] = ('Jack2', GUID_JACK, '9.9.9.9', 'RED')
+                self.assertEqual(('5', 'Jack2'), self.speaker(parser, line % ('5', 'Jack2')))
+                self.assertIs(jack, parser.clients.getByCID('5'))
+
+    def test_next_player_on_the_slot(self):
+        # his join lines were lost: he speaks as himself, not as the admin who was there
+        for line in self.LINES:
+            for parser in self.each():
+                parser.server.players['0'] = ('Evil', GUID_JACK, '9.9.9.9', 'RED')
+                self.assertEqual(('0', 'Evil'), self.speaker(parser, line % ('0', 'Evil')))
+                evil = parser.clients.getByCID('0')
+                self.assertEqual((GUID_JACK, 0), (evil.guid, evil.maxLevel))
+
+    def test_player_not_known_yet(self):
+        for parser in self.each():
+            parser.server.players['5'] = ('Jack', GUID_JACK, '9.9.9.9', 'RED')
+            self.assertEqual(('5', 'Jack'), self.speaker(parser, 'say: 5 Jack: !hi'))
+
+    def test_colors(self):
+        for parser in self.each():
+            self.connect(parser, '5', '^1Ja^xck^', GUID_JACK, '9.9.9.9')
+            del parser.server.sent[:]
+            self.assertIsNotNone(self.speaker(parser, 'say: 5 ^1Ja^xck^: !hi'))
+            self.assertEqual([], parser.server.sent)
+
+    def test_rcon_queries_are_limited(self):
+        for line in self.LINES:
+            for parser in self.each():
+                self.connect(parser, '5', 'Jack', GUID_JACK, '9.9.9.9')
+                for slot in ('5', '6'):  # a known player and nobody
+                    del parser.server.sent[:]
+                    for _ in range(10):
+                        self.assertIsNone(self.speaker(parser, line % (slot, 'Other')))
+                    self.assertEqual(['dumpuser ' + slot], parser.server.sent)
+                    self.now += 60
+                    self.speaker(parser, line % (slot, 'Other'))
+                    self.assertEqual(2, parser.server.sent.count('dumpuser ' + slot))
+
+    def test_name_with_a_blank_which_is_not_a_space(self):
+        for blank in '\t\x1f\xa0':
+            for line in self.LINES:
+                for parser in self.each():
+                    name = '0%sBoss' % blank
+                    self.connect(parser, '5', name, GUID_JACK, '9.9.9.9')
+                    self.assertEqual(('5', name), self.speaker(parser, line % ('5', name)))
+
+
+class Test_frozen_sand_account_of_a_delayed_log(IourtTestCase):
+
+    def each(self, players=None, versions=('42', '43')):
+        from b3.clients import Client
+        for parser in super(Test_frozen_sand_account_of_a_delayed_log, self).each(players, versions):
+            self.now = 1000
+            parser.time = lambda: self.now
+            self.accounts = {}
+            original = parser.write
+            parser.write = lambda cmd, *a, **kw: self.whois(parser, cmd) or original(cmd, *a, **kw)
+            Client(console=parser, name='Boss', guid=GUID_JOE, pbid='bossfsa', groupBits=128).save()
+            yield parser
+
+    def whois(self, parser, cmd):
+        if not cmd.startswith('auth-whois '):
+            return None
+        parser.server.sent.append(cmd)
+        slot = cmd.split()[1]
+        if slot not in parser.server.players:
+            return 'Client %s is not active.' % slot
+        name = parser.server.players[slot][0]
+        if slot in self.accounts:
+            return 'auth: id: %s - name: ^7%s - login: %s - notoriety: serious - level: -1  \n' % (
+                slot, name, self.accounts[slot])
+        return 'auth: id: %s - name: ^7%s - login:  - notoriety: 0 - level: 0  - ^7no account' % (slot, name)
+
+    @staticmethod
+    def join(parser, name, guid=GUID_JACK):
+        parser.parseLine(r'ClientUserinfo: 3 \ip\9.9.9.9:27960\name\%s\cl_guid\%s' % (name, guid))
+        return parser.clients.getByCID('3')
+
+    def test_answer_about_the_next_player(self):
+        for name in ('Evil', 'Boss'):  # the second one copied the name
+            for parser in self.each():
+                # GIVEN the admin is on the slot, but B3 still reads the line of the player before him
+                parser.server.players['3'] = ('Boss', GUID_JOE, '1.2.3.4', 'RED')
+                self.accounts['3'] = 'bossfsa'
+                evil = self.join(parser, name)
+                # THEN
+                self.assertEqual((True, 0, ''), (evil.authed, evil.maxLevel, evil.pbid))
+                # WHEN B3 asks again later
+                self.now += 60
+                parser.parseLine('ClientBegin: 3')
+                evil = parser.clients.getByCID('3')
+                self.assertEqual((GUID_JACK, 0, ''), (evil.guid, evil.maxLevel, evil.pbid))
+
+    def test_account_known_later(self):
+        for parser in self.each():
+            # GIVEN the admin with a new cl_guid, about whom the server does not answer at first
+            self.assertEqual(0, self.join(parser, 'Boss').maxLevel)
+            parser.clients.getByCID('3').team = TEAM_BLUE
+            parser.server.players['3'] = ('Boss', GUID_JACK, '9.9.9.9', 'RED')
+            self.accounts['3'] = 'bossfsa'
+            # WHEN
+            parser.parseLine('ClientBegin: 3')
+            self.assertEqual(0, parser.clients.getByCID('3').maxLevel)
+            self.now += 60
+            parser.parseLine('ClientBegin: 3')
+            # THEN
+            boss = parser.clients.getByCID('3')
+            self.assertEqual((True, 100, 'bossfsa', TEAM_BLUE), (boss.authed, boss.maxLevel, boss.pbid, boss.team))
+            # and that was the last question
+            del parser.server.sent[:]
+            self.now += 60
+            parser.parseLine('ClientBegin: 3')
+            self.assertEqual([], parser.server.sent)
+
+    def test_server_which_never_answers(self):
+        for parser in self.each():
+            self.join(parser, 'Joe')
+            del parser.server.sent[:]
+            for _ in range(10):
+                self.now += 60
+                parser.parseLine('ClientBegin: 3')
+            self.assertEqual(['auth-whois 3'] * 3, parser.server.sent)
+
+    def test_player_without_account(self):
+        for parser in self.each():
+            parser.server.players['3'] = ('Joe', GUID_JACK, '9.9.9.9', 'RED')
+            self.assertTrue(self.join(parser, 'Joe').authed)
+            del parser.server.sent[:]
+            self.now += 60
+            parser.parseLine('ClientBegin: 3')
+            self.assertEqual([], parser.server.sent)

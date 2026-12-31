@@ -55,6 +55,11 @@ class Iourt41Parser(AbstractParser):
     emptySyncIsReliable = True
 
     _authRetryDelay = 10  # seconds
+    _chatQueryDelay = 5  # seconds between two rcon queries caused by the chat lines of a slot
+    _chatQueries = None  # {slot: time of the last one}
+
+    # the only cl_guid the game writes: an MD5 sum. A player can send anything, like the address of someone else
+    _reClGuid = re.compile(r'[0-9A-F]{32}', re.IGNORECASE)
 
     _commands = {
         'ban': 'addip %(cid)s',
@@ -78,38 +83,39 @@ class Iourt41Parser(AbstractParser):
         #'shutdowngame' : b3.events.EVT_GAME_ROUND_END
     }
 
+    # The game writes plain spaces. A name may contain other blanks (tab, 0x1f, 0xa0...), which \s would take for one.
     # remove the time off of the line
-    _lineClear = re.compile(r'^(?:[0-9:]+\s?)?')
+    _lineClear = re.compile(r'^(?:[0-9:]+ ?)?')
 
     _lineFormats = (
         # Generated with ioUrbanTerror v4.1:
         # Hit: 12 7 1 19: BSTHanzo[FR] hit ercan in the Helmet
         # Hit: 13 10 0 8: Grover hit jacobdk92 in the Head
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<hitloc>[0-9]+)\s'
-                   r'(?P<aweap>[0-9]+):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<hitloc>[0-9]+) '
+                   r'(?P<aweap>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 6:37 Kill: 0 1 16: XLR8or killed =lvl1=Cheetah by UT_MOD_SPAS
         # 2:56 Kill: 14 4 21: Qst killed Leftovercrack by UT_MOD_PSG1
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>('
-                   r'?P<acid>[0-9]+)\s'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<aweap>[0-9]+):\s+'
+                   r'?P<acid>[0-9]+) '
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<aweap>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # Processing chats and tell events...
         # 5:39 saytell: 15 16 repelSteeltje: nno
         # 5:39 saytell: 15 15 repelSteeltje: nno
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>saytell): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<name>[^ ]+):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<name>[^ ]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 3:53 say: 8 denzel: lol
@@ -118,35 +124,35 @@ class Iourt41Parser(AbstractParser):
         # 16:33 Flag: 2 0: team_CTF_redflag
         # SGT: fix issue with on_say when something like this come and the match could'nt find the name group
         # say: 7 -crespino-:
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<name>[^ ]+):\s*'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<name>[^ ]+): *'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 15:42 Flag Return: RED
         # 15:42 Flag Return: BLUE
-        re.compile(r'^(?P<action>Flag Return):\s(?P<data>(?P<color>.+))$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Flag Return): (?P<data>(?P<color>.+))$', re.IGNORECASE),
 
         # Bombmode actions:
         # 3:06 Bombholder is 2
-        re.compile(r'^(?P<action>Bombholder)(?P<data>\sis\s(?P<cid>[0-9]))$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Bombholder)(?P<data> is (?P<cid>[0-9]))$', re.IGNORECASE),
 
         # was planted, was defused, was tossed, has been collected (doh, how gramatically correct!)
         # 2:13 Bomb was tossed by 2
         # 2:32 Bomb was planted by 2
         # 3:01 Bomb was defused by 3!
         # 2:17 Bomb has been collected by 2
-        re.compile(r'^(?P<action>Bomb)\s'
-                   r'(?P<data>(was|has been)\s'
-                   r'(?P<subaction>[a-z]+)\sby\s'
+        re.compile(r'^(?P<action>Bomb) '
+                   r'(?P<data>(was|has been) '
+                   r'(?P<subaction>[a-z]+) by '
                    r'(?P<cid>[0-9]+).*)$', re.IGNORECASE),
 
         #17:24 Pop!
         re.compile(r'^(?P<action>Pop)!$', re.IGNORECASE),
 
         # Falling thru Item stuff and so forth
-        re.compile(r'^(?P<action>[a-z]+):\s(?P<data>.*)$', re.IGNORECASE),
+        re.compile(r'^(?P<action>[a-z]+): (?P<data>.*)$', re.IGNORECASE),
 
         # Shutdowngame and Warmup... the one word lines
         re.compile(r'^(?P<action>[a-z]+):$', re.IGNORECASE)
@@ -489,6 +495,14 @@ class Iourt41Parser(AbstractParser):
         return 'cl_guid' not in bclient and 'skill' in bclient and \
             bclient.get('ip', '').split(':')[0] in ('', 'bot', '0.0.0.0')
 
+    def _checkClGuid(self, bclient):
+        """
+        Drop the cl_guid of a parsed userinfo (of a player, not a bot) unless it is one the game makes.
+        """
+        if 'cl_guid' in bclient and not self._reClGuid.fullmatch(bclient['cl_guid']):
+            self.warning('slot %s: ignoring an invalid cl_guid: %r', bclient['cid'], bclient['cl_guid'])
+            del bclient['cl_guid']
+
     def OnClientuserinfo(self, action, data, match=None):
         # 2 \ip\145.99.135.227:27960\challenge\-232198920\qport\2781\protocol\68\battleye\1\name\[SNT]^1XLR^78or...
         # connecting bot:
@@ -502,6 +516,8 @@ class Iourt41Parser(AbstractParser):
             bclient['ip'] = '0.0.0.0'
             bclient['cl_guid'] = 'BOT' + str(bclient['cid'])
             bot = True
+        else:
+            self._checkClGuid(bclient)
 
         if 'name' in bclient:
             # remove spaces from name
@@ -836,18 +852,56 @@ class Iourt41Parser(AbstractParser):
         self.queueEvent(self.getEvent('EVT_GAME_ROUND_END'))
         return self.getEvent('EVT_SURVIVOR_WIN', data=data)
 
+    def sameName(self, a, b):
+        """
+        Compare two player names, without colors, spaces and the characters which rcon and the game log write differently.
+        """
+        a, b = (self.cleanName(n).replace(' ', '') or self.stripColors(n) for n in (a, b))
+        return a == b
+
+    def _mayQueryForChat(self, cid):
+        """
+        Tell whether a chat line of this slot may cause an rcon query now: a player must not cause one with every line.
+        """
+        now = self.time()
+        if self._chatQueries is None:
+            self._chatQueries = {}
+        last = self._chatQueries.get(cid)
+        if last is not None and 0 <= now - last < self._chatQueryDelay:
+            return False
+        self._chatQueries[cid] = now
+        return True
+
+    def getChatClient(self, cid, name):
+        """
+        Return the player who wrote a chat line, or None. SECURITY: the slot tells who he is. His name must agree, but
+        never selects another player: anybody can take the name of an admin.
+        :param cid: The slot number of the line
+        :param name: The name of the line
+        """
+        known = self.clients.getByCID(cid)
+        if not known and not self._mayQueryForChat(cid):
+            return None
+        client = self.getByCidOrJoinPlayer(cid)
+        if client and self.sameName(client.exactName, name):
+            return client
+        if client and known and self._mayQueryForChat(cid):
+            # the line about his new name may be lost: ask the server who is on the slot
+            userinfo = self.queryClientUserInfoByCid(cid)
+            if userinfo and self.sameName(self.splitUserInfo(userinfo).get('name', ''), name):
+                self.OnClientuserinfo(None, userinfo)
+                client = self.clients.getByCID(cid)
+                if client and self.sameName(client.exactName, name):
+                    return client
+        self.debug('slot %s is not (or no longer) used by %r: ignoring the chat line', cid, name)
+        return None
+
     def OnSay(self, action, data, match=None):
         # 3:53 say: 8 denzel: lol
         if match is None:
             return
 
-        name = self.stripColors(match.group('name'))
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
-
-        if not client or client.name != name:
-            self.debug('Urban Terror bug spotted: trying to get client by name')
-            client = self.clients.getByName(name)
-
+        client = self.getChatClient(match.group('cid'), match.group('name'))
         if not client:
             self.verbose('No client found')
             return None
@@ -867,13 +921,7 @@ class Iourt41Parser(AbstractParser):
         if match is None:
             return
         
-        name = self.stripColors(match.group('name'))
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
-
-        if not client or client.name != name:
-            self.debug('Urban Terror bug spotted: trying to get client by name')
-            client = self.clients.getByName(name)
-
+        client = self.getChatClient(match.group('cid'), match.group('name'))
         if not client:
             self.verbose('no client found!')
             return None
@@ -892,14 +940,8 @@ class Iourt41Parser(AbstractParser):
         if match is None:
             return
 
-        name = self.stripColors(match.group('name'))
-        client = self.getByCidOrJoinPlayer(match.group('cid'))
+        client = self.getChatClient(match.group('cid'), match.group('name'))
         target = self.clients.getByCID(match.group('acid'))
-
-        if not client or client.name != name:
-            self.debug('Urban Terror bug spotted: trying to get client by name')
-            client = self.clients.getByName(name)
-
         if not client:
             self.verbose('No client found')
             return None

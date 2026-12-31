@@ -40,6 +40,9 @@ __version__ = '1.35'
 
 class Iourt42Client(Client):
 
+    # how many times the server did not tell whether he has a Frozen Sand account (see FrozenSandAccounts.retryAuth)
+    accountUnknown = 0
+
     def auth_by_guid(self):
         """
         Authorize this client using his GUID.
@@ -131,8 +134,10 @@ class Iourt42Client(Client):
         ip = self.ip
 
         if not pbid and self.cid:
-            fsa_info = self.console.queryClientFrozenSandAccount(self.cid)
+            fsa_info = self.console.queryClientFrozenSandAccount(self.cid, self.exactName,
+                                                                 vars(self).get('cl_guid', guid))
             self.pbid = pbid = fsa_info.get('login', None)
+            self.accountUnknown = 0 if 'login' in fsa_info else 1
 
         self.console.verbose("Auth with %r", {'name': name, 'ip': ip, 'pbid': pbid, 'guid': guid})
 
@@ -186,7 +191,94 @@ class Iourt42Client(Client):
         return "Client42<@%s:%s|%s:\"%s\":%s>" % (self.id, self.guid, self.pbid, self.name, self.cid)
 
 
-class Iourt42Parser(Iourt41Parser):
+class FrozenSandAccounts(object):
+    """
+    What the UrT 4.2 and later parsers do with the Frozen Sand accounts.
+    """
+    _accountTries = 3
+
+    # /rcon auth-whois replies patterns
+    # 'auth: id: 0 - name: ^7Courgette - login: courgette - notoriety: serious - level: -1  \n'
+    _re_authwhois = re.compile(r'^auth: id: (?P<cid>\d+) - '
+                               r'name: \^7(?P<name>.+) - '  # greedy: a name may contain ' - login: ...'
+                               r'login: (?P<login>\S*) - '
+                               r'notoriety: (?P<notoriety>.+?) - '
+                               r'level: (?P<level>-?\d+?)(?:\s+- (?P<extra>.*))?\s*$', re.MULTILINE)
+
+    def queryClientFrozenSandAccount(self, cid, name=None, cl_guid=None):
+        """
+        : auth-whois 0
+        auth: id: 0 - name: ^7laCourge - login:  - notoriety: 0 - level: 0  - ^7no account
+
+        : auth-whois 0
+        auth: id: 0 - name: ^7laCourge - login: courgette - notoriety: serious - level: -1
+
+        : auth-whois 3
+        Client 3 is not active.
+
+        SECURITY: the server answers for whoever is on the slot now, while the game log may be read later. To
+        authenticate a player give his name and cl_guid: an answer which is not about him is dropped.
+        :return: The answer, {} when it is unknown whether the player has an account
+        """
+        data = self.write('auth-whois %s' % cid)
+        if not data:
+            return dict()
+
+        if data == "Client %s is not active." % cid:
+            return dict()
+
+        m = self._re_authwhois.match(data)
+        if not m or m.group('cid') != str(cid):
+            return {}
+        info = m.groupdict()
+        if name is not None:
+            if not self.sameName(info['name'], name):
+                self.debug('auth-whois %s answered for %r, not for %r: ignored', cid, info['name'], name)
+                return {}
+            if info['login'] and not self._isOnSlot(cid, cl_guid):
+                self.debug('auth-whois %s: the slot is not (or no longer) used by this %r: ignored', cid, name)
+                return {}
+        return info
+
+    def _isOnSlot(self, cid, cl_guid):
+        """
+        Tell whether the server confirms that the player with this cl_guid is on the slot now.
+        """
+        userinfo = self.queryClientUserInfoByCid(cid) if cl_guid else None
+        return bool(userinfo) and self.splitUserInfo(userinfo).get('cl_guid') == cl_guid
+
+    def retryAuth(self, client):
+        """
+        Also ask again for the account of a player when it was unknown as he joined.
+        """
+        super(FrozenSandAccounts, self).retryAuth(client)
+        tries = getattr(client, 'accountUnknown', 0)
+        if not client.authed or client.bot or client.hide or not 0 < tries <= self._accountTries:
+            return
+        now = self.time()
+        if now - max(client.timeAdd, getattr(client, '_lastAuthRetry', 0)) < self._authRetryDelay:
+            return
+        client._lastAuthRetry = now
+        cid = client.cid
+        info = self.queryClientFrozenSandAccount(cid, client.exactName, vars(client).get('cl_guid', client.guid))
+        if 'login' not in info:
+            client.accountUnknown = tries + 1
+            return
+        client.accountUnknown = 0
+        if info['login'] and info['login'] != client.pbid:
+            # the account decides who he is: let him join again
+            userinfo = self.queryClientUserInfoByCid(cid)
+            if userinfo:
+                self.debug('%s has the account %s: authenticating him again', client.name, info['login'])
+                team = client.team
+                client.disconnect()
+                self.OnClientuserinfo(None, userinfo)
+                client = self.clients.getByCID(cid)
+                if client:
+                    client.team = team
+
+
+class Iourt42Parser(FrozenSandAccounts, Iourt41Parser):
    
     gameName = 'iourt42'
     spamcontrolPlugin = None
@@ -217,8 +309,9 @@ class Iourt42Parser(Iourt41Parser):
         'kill': 'smite %(cid)s',
     }
 
+    # plain spaces, not \s: see Iourt41Parser
     # remove the time off of the line
-    _lineClear = re.compile(r'^(?:[0-9:]+\s?)?')
+    _lineClear = re.compile(r'^(?:[0-9:]+ ?)?')
     _line_length = 90
 
     _lineFormats = (
@@ -244,134 +337,134 @@ class Iourt42Parser(Iourt41Parser):
 
         # FlagCaptureTime: 0: 1234567890
         # FlagCaptureTime: 1: 1125480101
-        re.compile(r'^(?P<action>FlagCaptureTime):\s(?P<cid>[0-9]+):\s(?P<captime>[0-9]+)$', re.IGNORECASE),
+        re.compile(r'^(?P<action>FlagCaptureTime): (?P<cid>[0-9]+): (?P<captime>[0-9]+)$', re.IGNORECASE),
 
         # 13:34 ClientJumpRunStarted: 0 - way: 1
         # 13:34 ClientJumpRunStarted: 0 - way: 1 - attempt: 1 of 5
-        re.compile(r'^(?P<action>ClientJumpRunStarted):\s'
-                   r'(?P<cid>\d+)\s-\s'
-                   r'(?P<data>way:\s'
+        re.compile(r'^(?P<action>ClientJumpRunStarted): '
+                   r'(?P<cid>\d+) - '
+                   r'(?P<data>way: '
                    r'(?P<way_id>\d+)'
-                   r'(?:\s-\sattempt:\s'
-                   r'(?P<attempt_num>\d+)\sof\s'
+                   r'(?: - attempt: '
+                   r'(?P<attempt_num>\d+) of '
                    r'(?P<attempt_max>\d+))?)$', re.IGNORECASE),
 
         # 13:34 ClientJumpRunStopped: 0 - way: 1 - time: 12345
         # 13:34 ClientJumpRunStopped: 0 - way: 1 - time: 12345 - attempt: 1 of 5
-        re.compile(r'^(?P<action>ClientJumpRunStopped):\s'
-                   r'(?P<cid>\d+)\s-\s'
-                   r'(?P<data>way:\s'
+        re.compile(r'^(?P<action>ClientJumpRunStopped): '
+                   r'(?P<cid>\d+) - '
+                   r'(?P<data>way: '
                    r'(?P<way_id>\d+)'
-                   r'\s-\stime:\s'
+                   r' - time: '
                    r'(?P<way_time>\d+)'
-                   r'(?:\s-\sattempt:\s'
-                   r'(?P<attempt_num>\d+)\sof\s'
+                   r'(?: - attempt: '
+                   r'(?P<attempt_num>\d+) of '
                    r'(?P<attempt_max>\d+'
                    r'))?)$', re.IGNORECASE),
 
         # 13:34 ClientJumpRunCanceled: 0 - way: 1
         # 13:34 ClientJumpRunCanceled: 0 - way: 1 - attempt: 1 of 5
-        re.compile(r'^(?P<action>ClientJumpRunCanceled):\s'
-                   r'(?P<cid>\d+)\s-\s'
-                   r'(?P<data>way:\s'
+        re.compile(r'^(?P<action>ClientJumpRunCanceled): '
+                   r'(?P<cid>\d+) - '
+                   r'(?P<data>way: '
                    r'(?P<way_id>\d+)'
-                   r'(?:\s-\sattempt:\s'
-                   r'(?P<attempt_num>\d+)\sof\s'
+                   r'(?: - attempt: '
+                   r'(?P<attempt_num>\d+) of '
                    r'(?P<attempt_max>\d+))?)$', re.IGNORECASE),
 
         # 13:34 ClientSavePosition: 0 - 335.384887 - 67.469154 - -23.875000
         # 13:34 ClientLoadPosition: 0 - 335.384887 - 67.469154 - -23.875000
-        re.compile(r'^(?P<action>Client(Save|Load)Position):\s'
-                   r'(?P<cid>\d+)\s-\s'
+        re.compile(r'^(?P<action>Client(Save|Load)Position): '
+                   r'(?P<cid>\d+) - '
                    r'(?P<data>'
-                   r'(?P<x>-?\d+(?:\.\d+)?)\s-\s'
-                   r'(?P<y>-?\d+(?:\.\d+)?)\s-\s'
+                   r'(?P<x>-?\d+(?:\.\d+)?) - '
+                   r'(?P<y>-?\d+(?:\.\d+)?) - '
                    r'(?P<z>-?\d+(?:\.\d+)?))$', re.IGNORECASE),
 
         # 13:34 ClientGoto: 0 - 1 - 335.384887 - 67.469154 - -23.875000
-        re.compile(r'^(?P<action>ClientGoto):\s'
-                   r'(?P<cid>\d+)\s-\s'
-                   r'(?P<tcid>\d+)\s-\s'
+        re.compile(r'^(?P<action>ClientGoto): '
+                   r'(?P<cid>\d+) - '
+                   r'(?P<tcid>\d+) - '
                    r'(?P<data>'
-                   r'(?P<x>-?\d+(?:\.\d+)?)\s-\s'
-                   r'(?P<y>-?\d+(?:\.\d+)?)\s-\s'
+                   r'(?P<x>-?\d+(?:\.\d+)?) - '
+                   r'(?P<y>-?\d+(?:\.\d+)?) - '
                    r'(?P<z>-?\d+(?:\.\d+)?))$', re.IGNORECASE),
 
         # ClientSpawn: 0
         # ClientMelted: 1
-        re.compile(r'^(?P<action>Client(Melted|Spawn)):\s(?P<cid>[0-9]+)$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Client(Melted|Spawn)): (?P<cid>[0-9]+)$', re.IGNORECASE),
 
         # Generated with ioUrbanTerror v4.1:
         # Hit: 12 7 1 19: BSTHanzo[FR] hit ercan in the Helmet
         # Hit: 13 10 0 8: Grover hit jacobdk92 in the Head
-        re.compile(r'^(?P<action>Hit):\s'
+        re.compile(r'^(?P<action>Hit): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<hitloc>[0-9]+)\s'
-                   r'(?P<aweap>[0-9]+):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<hitloc>[0-9]+) '
+                   r'(?P<aweap>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 6:37 Kill: 0 1 16: XLR8or killed =lvl1=Cheetah by UT_MOD_SPAS
         # 2:56 Kill: 14 4 21: Qst killed Leftovercrack by UT_MOD_PSG1
         # 6:37 Freeze: 0 1 16: Fenix froze Biddle by UT_MOD_SPAS
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<aweap>[0-9]+):\s+'
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<aweap>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # ThawOutStarted: 0 1: Fenix started thawing out Biddle
         # ThawOutFinished: 0 1: Fenix thawed out Biddle
-        re.compile(r'^(?P<action>ThawOut(Started|Finished)):\s'
+        re.compile(r'^(?P<action>ThawOut(Started|Finished)): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<tcid>[0-9]+):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<tcid>[0-9]+): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # Processing chats and tell events...
         # 5:39 saytell: 15 16 repelSteeltje: nno
         # 5:39 saytell: 15 15 repelSteeltje: nno
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>saytell): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<acid>[0-9]+)\s'
-                   r'(?P<name>.+?):\s+'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<acid>[0-9]+) '
+                   r'(?P<name>.+?): +'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # SGT: fix issue with onSay when something like this come and the match could'nt find the name group
         # say: 7 -crespino-:
         # say: 6 ^5Marcel ^2[^6CZARMY^2]: !help
-        re.compile(r'^(?P<action>[a-z]+):\s'
+        re.compile(r'^(?P<action>[a-z]+): '
                    r'(?P<data>'
-                   r'(?P<cid>[0-9]+)\s'
-                   r'(?P<name>[^ ]+):\s*'
+                   r'(?P<cid>[0-9]+) '
+                   r'(?P<name>[^ ]+): *'
                    r'(?P<text>.*))$', re.IGNORECASE),
 
         # 15:42 Flag Return: RED
         # 15:42 Flag Return: BLUE
-        re.compile(r'^(?P<action>Flag Return):\s(?P<data>(?P<color>.+))$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Flag Return): (?P<data>(?P<color>.+))$', re.IGNORECASE),
 
         # Bombmode actions:
         # 3:06 Bombholder is 2
-        re.compile(r'^(?P<action>Bombholder)(?P<data>\sis\s(?P<cid>[0-9]))$', re.IGNORECASE),
+        re.compile(r'^(?P<action>Bombholder)(?P<data> is (?P<cid>[0-9]))$', re.IGNORECASE),
 
         # was planted, was defused, was tossed, has been collected (doh, how gramatically correct!)
         # 2:13 Bomb was tossed by 2
         # 2:32 Bomb was planted by 2
         # 3:01 Bomb was defused by 3!
         # 2:17 Bomb has been collected by 2
-        re.compile(r'^(?P<action>Bomb)\s'
-                   r'(?P<data>(was|has been)\s'
-                   r'(?P<subaction>[a-z]+)\sby\s'
+        re.compile(r'^(?P<action>Bomb) '
+                   r'(?P<data>(was|has been) '
+                   r'(?P<subaction>[a-z]+) by '
                    r'(?P<cid>[0-9]+).*)$', re.IGNORECASE),
 
         # 17:24 Pop!
         re.compile(r'^(?P<action>Pop)!$', re.IGNORECASE),
 
         # Falling thru? Item stuff and so forth
-        re.compile(r'^(?P<action>[a-z]+):\s(?P<data>.*)$', re.IGNORECASE),
+        re.compile(r'^(?P<action>[a-z]+): (?P<data>.*)$', re.IGNORECASE),
 
         # Shutdowngame and Warmup... the one word lines
         re.compile(r'^(?P<action>[a-z]+):$', re.IGNORECASE)
@@ -408,14 +501,6 @@ class Iourt42Parser(Iourt41Parser):
                                 r'(?P<team>RED|BLUE|SPECTATOR|FREE) '
                                 r'k:(?P<kill>[0-9]+) d:(?P<death>[0-9]+) ping:(?P<ping>[0-9]+|CNCT|ZMBI)( '
                                 r'(?P<ip>[0-9.]+):(?P<port>[0-9-]+))?$', re.IGNORECASE)
-
-    # /rcon auth-whois replies patterns
-    # 'auth: id: 0 - name: ^7Courgette - login: courgette - notoriety: serious - level: -1  \n'
-    _re_authwhois = re.compile(r'^auth: id: (?P<cid>\d+) - '
-                               r'name: \^7(?P<name>.+) - '  # greedy: a name may contain ' - login: ...'
-                               r'login: (?P<login>\S*) - '
-                               r'notoriety: (?P<notoriety>.+?) - '
-                               r'level: (?P<level>-?\d+?)(?:\s+- (?P<extra>.*))?\s*$', re.MULTILINE)
 
     ## kill modes
     MOD_WATER = '1'
@@ -695,6 +780,8 @@ class Iourt42Parser(Iourt41Parser):
             bclient['ip'] = '0.0.0.0'
             bclient['cl_guid'] = 'BOT' + str(bclient['cid'])
             bot = True
+        else:
+            self._checkClGuid(bclient)
 
         if 'name' in bclient:
             # remove spaces from name
@@ -734,7 +821,8 @@ class Iourt42Parser(Iourt41Parser):
 
                 # the Frozen Sand account decides who the player is: only the server's answer counts, never the 'authl'
                 # key of the userinfo, which the player can write himself
-                auth_info = self.queryClientFrozenSandAccount(bclient['cid'])
+                auth_info = self.queryClientFrozenSandAccount(bclient['cid'], bclient.get('name', ''),
+                                                              bclient.get('cl_guid'))
                 fsa = auth_info.get('login', None)
 
                 # v1.0.17 - mindriot - 02-Nov-2008
@@ -1229,30 +1317,6 @@ class Iourt42Parser(Iourt41Parser):
     #   OTHER METHODS                                                                                                  #
     #                                                                                                                  #
     ####################################################################################################################
-
-    def queryClientFrozenSandAccount(self, cid):
-        """
-        : auth-whois 0
-        auth: id: 0 - name: ^7laCourge - login:  - notoriety: 0 - level: 0  - ^7no account
-
-        : auth-whois 0
-        auth: id: 0 - name: ^7laCourge - login: courgette - notoriety: serious - level: -1
-
-        : auth-whois 3
-        Client 3 is not active.
-        """
-        data = self.write('auth-whois %s' % cid)
-        if not data:
-            return dict()
-
-        if data == "Client %s is not active." % cid:
-            return dict()
-
-        m = self._re_authwhois.match(data)
-        if m and m.group('cid') == str(cid):
-            return m.groupdict()
-        else:
-            return {}
 
     def queryAllFrozenSandAccount(self, max_retries=None):
         """

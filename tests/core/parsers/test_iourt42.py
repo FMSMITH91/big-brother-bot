@@ -729,6 +729,14 @@ class Test_auth_without_FSA(Iourt42TestCase):
         self.assertEqual(known_player.id, player.id)
 
 
+def when_dumpuser(console, cid, player):
+    """
+    Let the game server tell that this player is on the slot.
+    """
+    when(console).write('dumpuser %s' % cid).thenReturn('userinfo\n--------\n' + ''.join('%-20s%s\n' % kv for kv in (
+        ('ip', '1.2.3.4:27960'), ('name', player.name), ('cl_guid', player.guid))))
+
+
 class Test_auth_with_unknown_FSA(Iourt42TestCase):
 
     def setUp(self):
@@ -742,6 +750,7 @@ class Test_auth_with_unknown_FSA(Iourt42TestCase):
         self.assertEqual(0, len(self.console.clients))
         self.assertDictEqual({'Kicks': 0, 'TempBans': 0, 'clients': 0, 'Bans': 0, 'Warnings': 0}, self.console.storage.getCounts())
         # WHEN player connects
+        when_dumpuser(self.console, "3", player)
         player.connects("3")
         # THEN player is authenticated
         self.assertEqual(1, len(self.console.clients))
@@ -762,6 +771,7 @@ class Test_auth_with_unknown_FSA(Iourt42TestCase):
         self.assertEqual(0, len(self.console.clients))
         # WHEN a player connects on slot 3 with cl_guid "joe_cl_guid" and no FSA
         player = FakeClient(console=self.console, name="Joe", guid="joe_cl_guid")
+        when_dumpuser(self.console, "3", player)
         player.connects("3")
         # THEN player is authenticated
         self.assertEqual(1, len(self.console.clients))
@@ -788,6 +798,7 @@ class Test_auth_with_uniquely_known_FSA(Iourt42TestCase):
         # GIVEN player with known FSA and unknown cl_guid
         player = FakeClient(console=self.console, name="Joe", guid="cl_guid_B")
         # WHEN player connects
+        when_dumpuser(self.console, "3", player)
         player.connects("3")
         # THEN player auth against the known database entry
         self.assertEqual(1, len(self.console.clients))
@@ -803,6 +814,7 @@ class Test_auth_with_uniquely_known_FSA(Iourt42TestCase):
         # GIVEN player with known FSA and known cl_guid for that FSA
         player = FakeClient(console=self.console, name="Joe", guid="cl_guid_A")
         # WHEN player connects
+        when_dumpuser(self.console, "3", player)
         player.connects("3")
         # THEN player auth against the known DB entry
         self.assertEqual(1, len(self.console.clients))
@@ -825,6 +837,7 @@ class Test_auth_with_uniquely_known_FSA(Iourt42TestCase):
         # GIVEN player with known FSA and known cl_guid for another FSA
         player = FakeClient(console=self.console, name="Joe", guid="cl_guid_X")
         # WHEN player connects
+        when_dumpuser(self.console, "3", player)
         player.connects("3")
         # THEN player auth against the known DB entry that matches the FSA
         self.assertEqual(1, len(self.console.clients))
@@ -858,6 +871,7 @@ class Test_auth_with_non_uniquely_known_FSA(Iourt42TestCase):
         # GIVEN player with known FSA and unknown cl_guid
         player = FakeClient(console=self.console, name="Joe", guid="cl_guid_f00")
         # WHEN player connects
+        when_dumpuser(self.console, "3", player)
         player.connects("3")
         # THEN player is authenticated
         self.assertEqual(1, len(self.console.clients))
@@ -875,6 +889,7 @@ class Test_auth_with_non_uniquely_known_FSA(Iourt42TestCase):
         # GIVEN player with known FSA and known cl_guid for that FSA
         player = FakeClient(console=self.console, name="Joe", guid="cl_guid_A")
         # WHEN player connects
+        when_dumpuser(self.console, "3", player)
         player.connects("3")
         # THEN player auth against the known DB entry
         self.assertEqual(1, len(self.console.clients))
