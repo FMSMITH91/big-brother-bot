@@ -215,14 +215,14 @@ while time.time() < end:
             f.write(content)
         os.chmod(path, 0o700)
 
-    def b3_sh(self, command, prefix=(), **variables):
+    def b3_sh(self, command, prefix=(), answer='', **variables):
         env = dict(os.environ, HOME=self.root, B3_PYTHON=sys.executable, B3_DEV='1' if os.getuid() == 0 else '0',
                    PATH=os.path.join(self.root, 'bin') + os.pathsep + os.environ['PATH'])
         env.update(variables)
         # not a pipe: the started B3 keeps it open (and may still write to it, hence a new file every time)
         with tempfile.TemporaryFile('w+', dir=self.root) as output:
-            subprocess.call(list(prefix) + ['bash', os.path.join(self.root, 'scripts', 'b3.sh'), command, 'tdm'],
-                            env=env, stdin=subprocess.DEVNULL, stdout=output, stderr=output, timeout=30)
+            subprocess.run(list(prefix) + ['bash', os.path.join(self.root, 'scripts', 'b3.sh'), command, 'tdm'],
+                            env=env, input=answer, text=True, stdout=output, stderr=output, timeout=30)
             output.seek(0)
             return re.sub('\033\\[[0-9]+m', '', output.read())
 
@@ -257,7 +257,7 @@ while time.time() < end:
         self.addCleanup(self.b3_sh, 'stop', B3_AUTORESTART='0')
         self.b3_sh('start', B3_AUTORESTART='0')
         before = self.running()
-        output = self.b3_sh('clean', B3_AUTORESTART='0')
+        output = self.b3_sh('clean', answer='y\n', B3_AUTORESTART='0')
         self.assertIn('B3[tdm] stopped', output)
         self.assertIn('B3[tdm] started', output)
         after = self.running()
