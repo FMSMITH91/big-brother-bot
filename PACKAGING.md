@@ -51,5 +51,9 @@ The embeddable Python version and its SHA-256 are pinned in `installer/windows/b
 (`EMBED_VERSION`, `EMBED_SHA256`); when changing it, update the Python version of the `windows-installer` job in
 the workflow to the same minor version.
 
+The libraries it bundles are pinned with their hashes in `installer/windows/requirements.txt`, made from
+`requirements.in` with pip-compile (Dependabot updates both). A dependency added to `setup.py` must be added to that
+`requirements.in` too.
+
 Pull requests that change the packaging run the same builds and tests, without publishing anything; the built
 files can be downloaded from the workflow run's artifacts.

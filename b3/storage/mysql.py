@@ -199,6 +199,9 @@ class MySQLdbStorage(DatabaseStorage):
 class MysqlStorage(DatabaseStorage):
 
     _reconnectDelay = 60
+    # server gone away, lost connection during query, lost connection (system error), disconnected by the server
+    # for inactivity
+    _lostConnectionErrors = (2006, 2013, 2055, 4031)
     protocol = 'mysql'
     _password_column_length_query = """SELECT CHARACTER_MAXIMUM_LENGTH AS len FROM information_schema.COLUMNS
                                        WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'clients'
@@ -290,6 +293,14 @@ class MysqlStorage(DatabaseStorage):
             self.console.warning('Could not read the MySQL sql_mode, assuming backslash escapes are enabled: %s', e)
         self.console.debug('MySQL backslash escapes: %s', QueryBuilder.backslash_escapes)
 
+    def _connectionLost(self, connection, error):
+        """
+        Tell whether a query failed because the connection with the storage layer is gone.
+        MySQLdb and mysql.connector do not mark the connection as closed: look at the error code too.
+        """
+        code = getattr(error, 'errno', None) or (error.args[0] if error.args else None)
+        return code in self._lostConnectionErrors or super(MysqlStorage, self)._connectionLost(connection, error)
+
     def connect(self):
         """
         Establish and return a connection with the storage layer.
@@ -299,12 +310,14 @@ class MysqlStorage(DatabaseStorage):
         # do not retry too soon because the MySQL server could
         # have connection troubles and we do not want to spam it
         if time() - self._lastConnectAttempt < self._reconnectDelay:
-            self.db = None
             self.console.bot('New MySQL database connection requested but last connection attempt '
                              'failed less than %s seconds ago: exiting...' % self._reconnectDelay)
+            return None
         else:
             # close the active connection (if any)
             self.shutdown()
+            # until it succeeds this attempt counts as failed: the queries below must not connect again themselves
+            self._lastConnectAttempt = time()
             self.console.bot('Connecting to MySQL database: %(protocol)s://%(user)s:******@%(host)s:%(port)s%(path)s...', self.dsnDict)
 
             try:
@@ -320,7 +333,6 @@ class MysqlStorage(DatabaseStorage):
                                                 autocommit=True)
 
                 self.console.bot('Successfully established a connection with MySQL database')
-                self._lastConnectAttempt = 0
                 self._detect_backslash_escapes()
 
                 if self._consoleNotice:
@@ -342,6 +354,9 @@ class MysqlStorage(DatabaseStorage):
                                               "database: %s. An attempt of creating tables automatically just failed: %s" %
                                               (b3.getAbsolutePath("@b3/sql/mysql/b3.sql"), e), exitcode=b3.exitcodes.DATABASE)
                 self.widen_password_column()
+                if not self.status():
+                    raise Exception('connection lost while preparing the database')
+                self._lastConnectAttempt = 0
             except Exception as e:
                 self.console.error('Database connection failed: working in remote mode: %s - %s', e, extract_tb(sys.exc_info()[2]))
                 self.db = None

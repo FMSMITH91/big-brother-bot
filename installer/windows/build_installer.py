@@ -6,8 +6,8 @@ The installer ships the official embeddable Python from python.org with B3 (from
 installed into it, plus a b3.cmd launcher, packaged with Inno Setup 6. B3 loads its plugins from source files at
 runtime, which a real Python handles exactly like on Linux (a frozen executable did not).
 
-Run it on Windows with the same Python minor version as EMBED_VERSION (pip installs the dependencies, and builds
-the pure-Python ones shipped as source only, for the running interpreter), after building the wheel into dist/:
+Run it on Windows with the same Python minor version as EMBED_VERSION (pip installs the dependencies for the running
+interpreter), after building the wheel into dist/:
 
     python -m build
     python installer/windows/build_installer.py
@@ -37,8 +37,8 @@ EMBED_VERSION = '3.14.10'
 EMBED_URL = 'https://www.python.org/ftp/python/%s/python-%s-embed-amd64.zip' % (EMBED_VERSION, EMBED_VERSION)
 EMBED_SHA256 = '90905e64a840557d8c1bc4f5b74db3d7ee85e3ffb217611cac1c7813acea4159'
 
-# optional dependencies worth shipping: PostgreSQL storage, the sftpytail plugin
-EXTRA_PACKAGES = ['psycopg2-binary>=2.9', 'paramiko>=3.0']
+# the libraries to ship, at exact versions with their hashes (made from requirements.in)
+REQUIREMENTS = os.path.join(HERE, 'requirements.txt')
 
 # the B3 version scheme (scripts/set_version.py): 2.0.0, 2.0.0b1...
 VERSION_RE = re.compile(r'^\d+\.\d+(?:\.\d+)?(?:(?:a|b|dev)\d*)?$')
@@ -111,8 +111,10 @@ def stage(wheel, stage_dir, cache_dir):
 
     site_packages = os.path.join(python_dir, 'Lib', 'site-packages')
     log('installing B3 and its dependencies into %s' % site_packages)
-    subprocess.run([sys.executable, '-m', 'pip', 'install', '--no-cache-dir', '--no-compile', '--disable-pip-version-check',
-                    '--target', site_packages, wheel] + EXTRA_PACKAGES, check=True)
+    pip_install = [sys.executable, '-m', 'pip', 'install', '--no-cache-dir', '--no-compile',
+                   '--disable-pip-version-check', '--only-binary', ':all:', '--target', site_packages]
+    subprocess.run(pip_install + ['--require-hashes', '-r', REQUIREMENTS], check=True)
+    subprocess.run(pip_install + ['--no-deps', wheel], check=True)
 
     with open(os.path.join(stage_dir, 'b3.cmd'), 'w', newline='') as f:
         f.write(LAUNCHER)

@@ -142,6 +142,17 @@ class Test_MySQL(B3TestCase, StorageAPITest):
         finally:
             other.close()
 
+    def test_update_needed(self):
+        from b3.update import DBUpdate
+        versions = ('1.3.0', '1.6.0', '1.7.0', '1.8.1', '1.9.0')
+        # GIVEN the current tables THEN no old script runs on them
+        self.assertEqual([], [v for v in versions if DBUpdate.update_needed(self.storage, v)])
+        # GIVEN tables as older versions made them
+        self.storage.query('ALTER TABLE `clients` MODIFY `guid` VARCHAR(32), MODIFY `login` VARCHAR(16)')
+        self.storage.query('DELETE FROM `groups` WHERE id = 0')
+        self.storage.query('DROP TABLE `ipaliases`, `data`')
+        self.assertEqual(list(versions), [v for v in versions if DBUpdate.update_needed(self.storage, v)])
+
     def test_widen_password_column(self):
         # GIVEN a clients.password column created by an older B3 version
         self.storage.query('ALTER TABLE `clients` MODIFY `password` VARCHAR(32) DEFAULT NULL')
